@@ -8,6 +8,8 @@ files:
   - out/**/*
   - package.json
 extraResources:
+  - from: LICENSE
+    to: LICENSE.txt
   - from: build/icon.png
     to: icon.png
 asar: true
