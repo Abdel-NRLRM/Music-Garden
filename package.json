@@ -1,6 +1,6 @@
 {
   "name": "muzykalny-sad",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Музыкальный Сад — персональный десктоп-клиент Яндекс Музыки для Windows",
   "main": "./out/main/index.js",
