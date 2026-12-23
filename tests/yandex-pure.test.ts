@@ -162,7 +162,7 @@ describe('разбор ответов Яндекс Музыки', () => {
     expect(parsePlaylistDetail({ title: 'Нет kind' }, 42)).toBeNull()
   })
 
-  it('разбирает волну, текст песни и историю', () => {
+  it('разбирает волну и текст песни', () => {
     const wave = parseWaveBatch({
       radioSessionId: 'session-1',
       batchId: 'batch-1',

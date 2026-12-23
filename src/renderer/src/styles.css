@@ -98,7 +98,6 @@ img, svg { display: block; }
 button.gg-pill:hover:not(:disabled) { background: rgba(255, 255, 255, 0.62); }
 .gg-pill.active { border-color: transparent; background: var(--accent-soft); color: var(--accent-deep); }
 .gg-pill:disabled { opacity: 0.64; }
-.gg-soon { padding: 1px 5px; border-radius: 999px; background: rgba(47, 69, 56, 0.09); color: #6e8072; font-size: 8px; font-weight: 700; letter-spacing: 0.03em; }
 .gg-wave-mini { display: flex; align-items: center; gap: 10px; width: 100%; padding: 10px 11px; border: 1px solid rgba(255, 255, 255, 0.76); border-radius: 15px; background: rgba(255, 255, 255, 0.35); color: #607a69; text-align: left; }
 .gg-wave-mini > .gg-ic:first-child { color: var(--accent-deep); }
 .gg-wave-mini > .gg-ic:last-child { margin-left: auto; color: #607a69; }
@@ -354,14 +353,12 @@ button.gg-pill:hover:not(:disabled) { background: rgba(255, 255, 255, 0.62); }
 
 @media (max-width: 1180px) {
   .gg-top { padding-right: 136px; }
-  .gg-top-note { font-size: 8.5px; }
   .gg-stage { gap: 28px; padding-right: 30px; padding-left: 30px; }
   .gg-cover-wrap { flex-basis: 360px; width: min(360px, 34vw); }
   .gg-glass { flex-basis: 420px; width: min(420px, 41vw); padding: 24px 26px 20px; }
   .gg-glass h2 { font-size: clamp(30px, 4vw, 44px); }
 }
 @media (max-width: 1090px) {
-  .gg-top-note { display: none; }
   .gg-top-actions { margin-left: auto; }
   .gg-search-sheet, .gg-collection-sheet { left: 24px; right: 24px; }
   .gg-track-album { display: none; }

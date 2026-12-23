@@ -25,7 +25,7 @@ const DEFAULTS = {
 }
 const EXTENSIONS = ['.png', '.jpg', '.jpeg', '.webp']
 const ICO_SIZES = [16, 24, 32, 48, 64, 128, 256]
-const LOGO_WEBP_SIZES = [128, 64, 32]
+const LOGO_WEBP_SIZES = [128, 64]
 const SOURCES = ['garden-bg', 'logo', 'empty-state']
 
 function usage() {
@@ -33,6 +33,7 @@ function usage() {
 
   --input <dir>      папка с оригиналами (по умолчанию assets/generated/originals)
   --output <dir>     папка для готовых ассетов (по умолчанию assets/generated/app)
+                     иконки Windows — build/ проекта или build/ рядом с указанной папкой
   --bg-blur <sigma>  размытие фона, 0 — без размытия (по умолчанию ${DEFAULTS.bgBlur})
   --quality <1-100>  качество WebP (по умолчанию ${DEFAULTS.quality})
   --selftest         проверить пайплайн на синтетических картинках во временной папке
@@ -151,7 +152,7 @@ async function renderIcon(source, size) {
     .toBuffer()
 }
 
-export async function processAssets({ inputDir, outputDir, bgBlur = DEFAULTS.bgBlur, quality = DEFAULTS.quality, log = console.log }) {
+export async function processAssets({ inputDir, outputDir, iconDir = outputDir === DEFAULTS.output ? join(ROOT, 'build') : join(dirname(outputDir), 'build'), bgBlur = DEFAULTS.bgBlur, quality = DEFAULTS.quality, log = console.log }) {
   const missing = SOURCES.filter((base) => !findSource(inputDir, base))
   if (missing.length > 0) {
     throw new Error(
@@ -160,6 +161,7 @@ export async function processAssets({ inputDir, outputDir, bgBlur = DEFAULTS.bgB
     )
   }
   mkdirSync(outputDir, { recursive: true })
+  mkdirSync(iconDir, { recursive: true })
   const files = Object.fromEntries(SOURCES.map((base) => [base, findSource(inputDir, base)]))
   const warnings = []
   const outputs = []
@@ -175,7 +177,7 @@ export async function processAssets({ inputDir, outputDir, bgBlur = DEFAULTS.bgB
   const bgOut = await bgPipe.webp({ quality, effort: 5, smartSubsample: true }).toFile(join(outputDir, bgName))
   outputs.push({ role: 'фон сада', file: bgName, width: bgOut.width, height: bgOut.height, bytes: bgOut.size })
 
-  // 2. Логотип: 256 PNG + 128/64/32 WebP + многоразмерный icon.ico (256×256 внутри).
+  // 2. Логотип для README/интерфейса и иконки для сборки Windows.
   const logoMeta = await sharp(files.logo).metadata()
   if ((logoMeta.width ?? 0) < 256 || (logoMeta.height ?? 0) < 256) {
     warnings.push(`Логотип ${logoMeta.width}×${logoMeta.height} меньше 256×256 — для ICO лучше квадрат от 1024×1024.`)
@@ -185,12 +187,10 @@ export async function processAssets({ inputDir, outputDir, bgBlur = DEFAULTS.bgB
   writeFileSync(join(outputDir, logo256Name), logo256)
   outputs.push({ role: 'логотип PNG', file: logo256Name, width: 256, height: 256, bytes: logo256.length })
 
-  const logoWebp = {}
   for (const size of LOGO_WEBP_SIZES) {
     const name = `logo-${size}.webp`
     const buffer = await renderLogo(files.logo, size, 'webp')
     writeFileSync(join(outputDir, name), buffer)
-    logoWebp[size] = name
     outputs.push({ role: `логотип WebP ${size}`, file: name, width: size, height: size, bytes: buffer.length })
   }
   const icoEntries = []
@@ -199,8 +199,11 @@ export async function processAssets({ inputDir, outputDir, bgBlur = DEFAULTS.bgB
   }
   const icoBuffer = buildIco(icoEntries)
   const icoName = 'icon.ico'
-  writeFileSync(join(outputDir, icoName), icoBuffer)
-  outputs.push({ role: 'иконка Windows', file: icoName, width: 256, height: 256, bytes: icoBuffer.length, detail: `размеры: ${ICO_SIZES.join(', ')}` })
+  writeFileSync(join(iconDir, icoName), icoBuffer)
+  outputs.push({ role: 'иконка Windows (build)', file: icoName, width: 256, height: 256, bytes: icoBuffer.length, detail: `размеры: ${ICO_SIZES.join(', ')}` })
+  const iconPng = icoEntries.find((entry) => entry.size === 256).png
+  writeFileSync(join(iconDir, 'icon.png'), iconPng)
+  outputs.push({ role: 'иконка трея (build)', file: 'icon.png', width: 256, height: 256, bytes: iconPng.length })
 
   // 3. Пустое состояние: 520×360 (или больше) → 360×250 WebP.
   const emptyMeta = await sharp(files['empty-state']).metadata()
@@ -215,21 +218,12 @@ export async function processAssets({ inputDir, outputDir, bgBlur = DEFAULTS.bgB
     .toFile(join(outputDir, emptyName))
   outputs.push({ role: 'пустое состояние', file: emptyName, width: emptyOut.width, height: emptyOut.height, bytes: emptyOut.size })
 
-  const manifest = {
-    generatedAt: new Date().toISOString(),
-    source: Object.fromEntries(SOURCES.map((base) => [base, files[base].split(/[\\/]/).pop()])),
-    background: { file: bgName, width: 1600, height: 1000, blurSigma: bgBlur },
-    logo: { png256: logo256Name, webp: logoWebp, ico: icoName, icoSizes: ICO_SIZES },
-    emptyState: { file: emptyName, width: 360, height: 250 }
-  }
-  writeFileSync(join(outputDir, 'manifest.json'), JSON.stringify(manifest, null, 2), 'utf8')
-
-  log(`Готово: ${outputDir}`)
+  log(`Готово: ${outputDir}; иконки: ${iconDir}`)
   for (const row of outputs) {
     log(`  ${row.file.padEnd(32)} ${String(row.width).padStart(4)}×${String(row.height).padEnd(4)}  ${kb(row.bytes).padStart(9)}  ${row.role}${row.detail ? ` (${row.detail})` : ''}`)
   }
   for (const warning of warnings) log(`  ! ${warning}`)
-  return { outputs, warnings, manifest }
+  return { outputs, warnings }
 }
 
 /** Создаёт синтетические исходники (не иллюстрации приложения) и проверяет весь пайплайн. */
@@ -237,6 +231,7 @@ async function selftest(opts) {
   const tmp = mkdtempSync(join(tmpdir(), 'musicgarden-assets-'))
   const inputDir = join(tmp, 'originals')
   const outputDir = join(tmp, 'app')
+  const iconDir = join(tmp, 'build')
   mkdirSync(inputDir, { recursive: true })
   try {
     const svg = (w, h, palette, label) => Buffer.from(
@@ -250,14 +245,13 @@ async function selftest(opts) {
     await sharp(svg(1024, 1024, ['#f4ebe3', '#e4d3c5', '#d88b67', '#6f8e79'], 'TEST LOGO')).png().toFile(join(inputDir, 'logo.png'))
     await sharp(svg(1040, 720, ['#eef2ec', '#c9dde2', '#f4cdb7', '#9fb79f'], 'TEST EMPTY')).png().toFile(join(inputDir, 'empty-state.png'))
 
-    await processAssets({ inputDir, outputDir, bgBlur: opts.bgBlur, quality: opts.quality, log: () => {} })
+    await processAssets({ inputDir, outputDir, iconDir, bgBlur: opts.bgBlur, quality: opts.quality, log: () => {} })
 
     const expect = [
       ['garden-bg-1600x1000.webp', 1600, 1000],
       ['logo-256.png', 256, 256],
       ['logo-128.webp', 128, 128],
       ['logo-64.webp', 64, 64],
-      ['logo-32.webp', 32, 32],
       ['empty-state-360x250.webp', 360, 250]
     ]
     for (const [name, width, height] of expect) {
@@ -266,14 +260,14 @@ async function selftest(opts) {
       const meta = await sharp(file).metadata()
       if (meta.width !== width || meta.height !== height) throw new Error(`${name}: получено ${meta.width}×${meta.height}, ожидалось ${width}×${height}`)
     }
-    const ico = readFileSync(join(outputDir, 'icon.ico'))
+    const ico = readFileSync(join(iconDir, 'icon.ico'))
     const entries = inspectIco(ico)
-    if (entries.length !== ICO_SIZES.length || !entries.some((e) => e.width === 256 && e.height === 256)) {
+    if (entries.length !== ICO_SIZES.length || entries.some((e, i) => e.width !== ICO_SIZES[i] || e.height !== ICO_SIZES[i])) {
       throw new Error('icon.ico: неверный набор размеров')
     }
-    const manifest = JSON.parse(readFileSync(join(outputDir, 'manifest.json'), 'utf8'))
-    if (manifest.background.file !== 'garden-bg-1600x1000.webp' || manifest.logo.ico !== 'icon.ico') throw new Error('manifest.json не совпадает с выходами')
-    console.log(`[selftest] OK: ${expect.length + 1} файлов + manifest.json; ICO содержит ${entries.map((e) => e.width).join(', ')}; фон ${opts.bgBlur ? `blur ${opts.bgBlur}` : 'без blur'}.`)
+    const iconMeta = await sharp(join(iconDir, 'icon.png')).metadata()
+    if (iconMeta.width !== 256 || iconMeta.height !== 256) throw new Error('icon.png: ожидается 256×256')
+    console.log(`[selftest] OK: ${expect.length + 2} файлов; ICO содержит ${entries.map((e) => e.width).join(', ')}; фон ${opts.bgBlur ? `blur ${opts.bgBlur}` : 'без blur'}.`)
   } finally {
     // На Windows sharp/антивирус могут не сразу отпустить файлы: не валим успешный selftest из-за уборки.
     try {
