@@ -1,0 +1,65 @@
+.gg-auth {
+  position: relative;
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  height: 100vh;
+  min-height: 620px;
+  overflow: hidden;
+  padding: 84px 24px 28px;
+  color: #24362c;
+  font-family: var(--ui);
+  background: #e9efe9;
+}
+.gg-auth-drag { position: absolute; left: 0; right: 0; top: 0; z-index: 20; height: 64px; -webkit-app-region: drag; }
+.gg-auth-bg { opacity: 0.92; }
+.gg-auth-card {
+  position: relative;
+  z-index: 2;
+  width: min(540px, 100%);
+  max-height: calc(100vh - 112px);
+  overflow-y: auto;
+  padding: 34px 40px 26px;
+  border: 1px solid rgba(255, 255, 255, 0.88);
+  border-radius: 30px;
+  background: linear-gradient(155deg, rgba(255, 255, 255, 0.78) 0%, rgba(238, 245, 241, 0.63) 60%, rgba(250, 238, 229, 0.58) 100%);
+  box-shadow: 0 30px 64px rgba(37, 57, 45, 0.22), inset 0 1px 0 #fff;
+  backdrop-filter: blur(28px) saturate(1.18);
+  text-align: center;
+}
+.gg-auth-card::-webkit-scrollbar { width: 6px; }
+.gg-auth-card::-webkit-scrollbar-thumb { border-radius: 99px; background: rgba(47, 69, 56, 0.18); }
+.gg-auth-logo { width: 92px; height: 92px; object-fit: contain; margin: 0 auto 10px; filter: drop-shadow(0 10px 16px rgba(40, 60, 45, 0.18)); }
+.gg-auth-card h1 { margin: 0; color: #22382b; font-family: var(--display); font-size: 46px; font-weight: 700; line-height: 1; letter-spacing: -0.03em; }
+.gg-auth-lead { max-width: 420px; margin: 0 auto 20px; color: #4f6656; font-size: 13px; line-height: 1.6; }
+.gg-auth-submit { min-width: 240px; }
+.gg-auth-status { display: flex; align-items: center; justify-content: center; gap: 10px; min-height: 44px; color: #4f6656; font-size: 13px; }
+.gg-auth-status.subtle { margin-top: 12px; color: #6a8071; font-size: 11px; }
+.gg-auth-fine { display: flex; align-items: flex-start; justify-content: center; gap: 7px; max-width: 380px; margin: 14px auto 0; color: #6a8071; font-size: 11px; line-height: 1.45; }
+.gg-auth-fine .gg-ic { margin-top: 2px; color: #5f8b77; }
+.gg-device-panel { margin-top: 2px; }
+.gg-device-step { margin: 0 0 9px; color: #4f6656; font-size: 12px; line-height: 1.5; }
+.gg-device-code {
+  display: inline-block;
+  margin: 2px 0 13px;
+  padding: 10px 22px;
+  border: 1px dashed rgba(47, 69, 56, 0.32);
+  border-radius: 14px;
+  background: rgba(255, 255, 255, 0.62);
+  color: #2f4538;
+  font-family: var(--mono);
+  font-size: 28px;
+  font-weight: 700;
+  letter-spacing: 0.16em;
+  user-select: text;
+}
+.gg-auth-actions { display: flex; flex-wrap: wrap; justify-content: center; gap: 9px; margin-top: 6px; }
+.gg-auth-error { margin: 0 0 14px; padding: 10px 14px; border-radius: 12px; background: rgba(255, 236, 231, 0.86); color: #8d3d31; font-size: 12px; line-height: 1.45; }
+.gg-auth-footer { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px 14px; margin-top: 24px; padding-top: 14px; border-top: 1px solid rgba(47, 69, 56, 0.1); color: #7b8e81; font-size: 10px; }
+@media (max-height: 680px) {
+  .gg-auth { padding-top: 72px; }
+  .gg-auth-card { padding-top: 24px; padding-bottom: 18px; }
+  .gg-auth-logo { width: 72px; height: 72px; }
+  .gg-auth-card h1 { font-size: 40px; }
+  .gg-auth-lead { margin-bottom: 14px; }
+}

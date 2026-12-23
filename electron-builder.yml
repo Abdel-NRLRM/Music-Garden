@@ -1,0 +1,31 @@
+appId: ru.muzykalnysad.app
+productName: Музыкальный Сад
+copyright: Личный проект «Музыкальный Сад»
+directories:
+  output: release
+  buildResources: build
+files:
+  - out/**/*
+  - package.json
+extraResources:
+  - from: build/icon.png
+    to: icon.png
+asar: true
+win:
+  target:
+    - target: nsis
+      arch: [x64]
+    - target: portable
+      arch: [x64]
+  icon: build/icon.ico
+  artifactName: MuzykalnySad-${version}-${arch}.${ext}
+nsis:
+  oneClick: false
+  perMachine: false
+  allowToChangeInstallationDirectory: true
+  createDesktopShortcut: true
+  createStartMenuShortcut: true
+  shortcutName: Музыкальный Сад
+portable:
+  artifactName: MuzykalnySad-${version}-portable.exe
+  unpackDirName: MuzykalnySad

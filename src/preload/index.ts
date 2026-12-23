@@ -1,0 +1,94 @@
+import { contextBridge, ipcRenderer } from 'electron'
+import type {
+  AppSettings,
+  AuthEvent,
+  AuthState,
+  CollectionData,
+  ControlCommand,
+  ControlState,
+  DeviceLogin,
+  FeedbackResult,
+  HistoryResult,
+  LyricsResult,
+  MiniCommand,
+  MiniPlayerState,
+  MusicGardenApi,
+  PlaybackState,
+  PlaylistDetail,
+  Quality,
+  SearchResult,
+  StreamInfo,
+  Track,
+  TrackFeedback,
+  WaveBatch,
+  WaveFeedback
+} from '../shared/contract'
+
+const api: MusicGardenApi = {
+  authState: () => ipcRenderer.invoke('auth:state') as Promise<AuthState>,
+  authStart: () => ipcRenderer.invoke('auth:start') as Promise<DeviceLogin>,
+  authCancel: () => ipcRenderer.invoke('auth:cancel') as Promise<void>,
+  logout: () => ipcRenderer.invoke('auth:logout') as Promise<void>,
+  onAuthEvent: (callback) => {
+    const listener = (_event: Electron.IpcRendererEvent, payload: AuthEvent): void => callback(payload)
+    ipcRenderer.on('auth:event', listener)
+    return () => ipcRenderer.removeListener('auth:event', listener)
+  },
+  search: (text: string) => ipcRenderer.invoke('music:search', text) as Promise<SearchResult>,
+  getStream: (trackId: string, quality: Quality) =>
+    ipcRenderer.invoke('music:stream', trackId, quality) as Promise<StreamInfo>,
+  getCollection: () => ipcRenderer.invoke('collection:get') as Promise<CollectionData>,
+  getPlaylist: (kind: string) =>
+    ipcRenderer.invoke('collection:playlist', kind) as Promise<PlaylistDetail>,
+  createPlaylist: (title: string) =>
+    ipcRenderer.invoke('collection:create-playlist', title) as Promise<PlaylistDetail>,
+  renamePlaylist: (kind: string, title: string) =>
+    ipcRenderer.invoke('collection:rename-playlist', kind, title) as Promise<PlaylistDetail>,
+  deletePlaylist: (kind: string) =>
+    ipcRenderer.invoke('collection:delete-playlist', kind) as Promise<void>,
+  addTrackToPlaylist: (kind: string, trackId: string, albumId: string | null) =>
+    ipcRenderer.invoke('collection:add-playlist-track', kind, trackId, albumId) as Promise<PlaylistDetail>,
+  removeTrackFromPlaylist: (kind: string, index: number) =>
+    ipcRenderer.invoke('collection:remove-playlist-track', kind, index) as Promise<PlaylistDetail>,
+  setTrackFeedback: (trackId: string, albumId: string | null, feedback: TrackFeedback) =>
+    ipcRenderer.invoke('collection:feedback', trackId, albumId, feedback) as Promise<FeedbackResult>,
+  waveStart: (seeds: string[]) => ipcRenderer.invoke('wave:start', seeds) as Promise<WaveBatch>,
+  waveNext: (sessionId: string, queueIds: string[]) =>
+    ipcRenderer.invoke('wave:next', sessionId, queueIds) as Promise<WaveBatch>,
+  waveFeedback: (sessionId: string, batchId: string | null, feedback: WaveFeedback) =>
+    ipcRenderer.invoke('wave:feedback', sessionId, batchId, feedback) as Promise<void>,
+  getLyrics: (trackId: string) => ipcRenderer.invoke('lyrics:get', trackId) as Promise<LyricsResult>,
+  getHistory: () => ipcRenderer.invoke('history:get') as Promise<HistoryResult>,
+  recordHistory: (track: Track) => ipcRenderer.invoke('history:add', track) as Promise<void>,
+  reportPlay: (trackId: string, albumId: string | null, durationSeconds: number, playedSeconds: number, from: string) =>
+    ipcRenderer.invoke('history:report', trackId, albumId, durationSeconds, playedSeconds, from) as Promise<void>,
+  getPlaybackState: () => ipcRenderer.invoke('playback:get') as Promise<PlaybackState | null>,
+  savePlaybackState: (state: PlaybackState) =>
+    ipcRenderer.invoke('playback:save', state) as Promise<void>,
+  openMini: () => ipcRenderer.send('mini:open'),
+  closeMini: () => ipcRenderer.send('mini:close'),
+  miniReady: () => ipcRenderer.send('mini:ready'),
+  publishMiniState: (state: MiniPlayerState) => ipcRenderer.send('mini:publish-state', state),
+  onMiniState: (callback: (state: MiniPlayerState) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, state: MiniPlayerState): void => callback(state)
+    ipcRenderer.on('mini:state', listener)
+    return () => ipcRenderer.removeListener('mini:state', listener)
+  },
+  sendMiniCommand: (command: MiniCommand) => ipcRenderer.send('mini:command', command),
+  onPlayerCommand: (callback: (command: MiniCommand) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, command: MiniCommand): void => callback(command)
+    ipcRenderer.on('player:command', listener)
+    return () => ipcRenderer.removeListener('player:command', listener)
+  },
+  publishControlState: (state: ControlState) => ipcRenderer.send('control:publish', state),
+  onControlCommand: (callback: (command: ControlCommand) => void) => {
+    const listener = (_event: Electron.IpcRendererEvent, command: ControlCommand): void => callback(command)
+    ipcRenderer.on('control:command', listener)
+    return () => ipcRenderer.removeListener('control:command', listener)
+  },
+  getSettings: () => ipcRenderer.invoke('settings:get') as Promise<AppSettings>,
+  setSettings: (patch) => ipcRenderer.invoke('settings:set', patch) as Promise<AppSettings>,
+  windowAction: (action) => ipcRenderer.send('window:action', action)
+}
+
+contextBridge.exposeInMainWorld('musicGarden', api)
