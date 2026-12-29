@@ -91,6 +91,7 @@ export interface WaveBatch {
   batchId: string | null
   tracks: Track[]
   terminated: boolean
+  unknownSession?: boolean
 }
 
 export type WaveFeedbackType =
@@ -164,6 +165,8 @@ export interface WaveSessionState {
   batchId: string | null
   seeds: string[]
   usedIds: string[]
+  playedIds?: string[]
+  trackBatches?: Record<string, string | null>
 }
 
 export interface PlaybackState {

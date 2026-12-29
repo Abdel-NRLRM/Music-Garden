@@ -408,18 +408,26 @@ export class YandexMusicApi {
   async waveNext(token: string, sessionId: string, queueIds: string[]): Promise<WaveBatch> {
     const cleanSession = sessionId.trim()
     if (!cleanSession) throw new ApiError('not_found', 'Не указана сессия волны.')
-    const result = await postJson(
-      token,
-      `/rotor/session/${encodeURIComponent(cleanSession)}/tracks`,
-      { queue: queueIds }
-    )
+    let result: unknown
+    try {
+      result = await postJson(
+        token,
+        `/rotor/session/${encodeURIComponent(cleanSession)}/tracks`,
+        { queue: queueIds }
+      )
+    } catch (error) {
+      if (error instanceof ApiError && error.status === 404) {
+        return { sessionId: cleanSession, batchId: null, tracks: [], terminated: false, unknownSession: true }
+      }
+      throw error
+    }
     const batch = parseWaveBatch(result)
-    if (batch.unknownSession) throw new ApiError('not_found', 'Сессия волны устарела. Запустите волну заново.')
     return {
       sessionId: cleanSession,
       batchId: batch.batchId,
       tracks: batch.tracks,
-      terminated: batch.terminated
+      terminated: batch.terminated,
+      unknownSession: batch.unknownSession
     }
   }
 

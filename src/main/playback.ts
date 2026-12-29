@@ -2,6 +2,7 @@ import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { PlaybackState, Track, WaveSessionState } from '../shared/contract'
 import { normalizeTrack } from './history'
+import { recentWaveIds } from '../shared/wave'
 
 const MAX_ITEMS = 2000
 const REPEAT_MODES: PlaybackState['repeat'][] = ['off', 'all', 'one']
@@ -24,7 +25,13 @@ function normalizeWaveSession(value: unknown): WaveSessionState | null {
     sessionId,
     batchId,
     seeds: normalizeStringArray(raw.seeds, 30, 200),
-    usedIds: normalizeStringArray(raw.usedIds, MAX_ITEMS, 120)
+    usedIds: recentWaveIds(normalizeStringArray(raw.usedIds, MAX_ITEMS, 120)),
+    ...(Array.isArray(raw.playedIds) ? { playedIds: recentWaveIds(normalizeStringArray(raw.playedIds, MAX_ITEMS, 120)) } : {}),
+    ...(raw.trackBatches && typeof raw.trackBatches === 'object' && !Array.isArray(raw.trackBatches)
+      ? { trackBatches: Object.fromEntries(Object.entries(raw.trackBatches).slice(-MAX_ITEMS)
+        .filter(([id, batch]) => id.length <= 120 && (batch === null || typeof batch === 'string'))
+        .map(([id, batch]) => [id, typeof batch === 'string' ? batch.slice(0, 200) : null])) }
+      : {})
   }
 }
 

@@ -46,6 +46,19 @@ describe('состояние плеера', () => {
     expect(db.get(8)).toBeNull()
   })
 
+  it('сохраняет сыгранные рекомендации и номера порций для восстановления волны', () => {
+    const { db } = makeStore()
+    db.save(7, {
+      queue: [track('1'), track('2')],
+      waveTracks: [track('1'), track('2')],
+      waveSession: { sessionId: 'wave', batchId: 'batch2', seeds: ['user:onyourwave'],
+        usedIds: ['1', '2'], playedIds: ['1'], trackBatches: { '1': 'batch1', '2': 'batch2' } }
+    })
+    expect(db.get(7)?.waveSession).toMatchObject({
+      playedIds: ['1'], trackBatches: { '1': 'batch1', '2': 'batch2' }
+    })
+  })
+
   it('нормализует очередь, позицию и режимы', () => {
     const { db } = makeStore()
     db.save(7, {
