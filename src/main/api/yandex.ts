@@ -1,8 +1,9 @@
-import { createHmac } from 'node:crypto'
+import { createHmac, randomInt } from 'node:crypto'
 import { net } from 'electron'
+import { diagnostic } from '../diagnostics'
 import type {
   Account,
-  CollectionData,
+  PlaylistSummary,
   FeedbackResult,
   LyricsResult,
   PlaylistDetail,
@@ -19,6 +20,8 @@ import {
   buildStreamUrlFromXml,
   orderTracksByRefs,
   parseAccountStatus,
+  parseAlbumTracks,
+  parseArtistTracks,
   parseDislikedIds,
   parseDownloadInfo,
   parseLyricsMeta,
@@ -59,28 +62,63 @@ interface RequestOptions {
   method?: 'GET' | 'POST'
   body?: BodyInit
   headers?: Record<string, string>
+  signal?: AbortSignal
+  retryRead?: boolean
+}
+
+const REQUEST_TIMEOUT_MS = 15_000
+const MAX_READ_ATTEMPTS = 3
+
+function isTransientStatus(status: number): boolean {
+  return status === 408 || status === 429 || status >= 500
 }
 
 async function rawRequest(url: string, options: RequestOptions = {}): Promise<Response> {
-  try {
-    return await net.fetch(url, {
-      method: options.method ?? 'GET',
-      body: options.body,
-      headers: options.headers,
-      cache: 'no-store'
-    })
-  } catch (cause) {
-    const detail = cause instanceof Error ? cause.message : String(cause)
-    throw new ApiError('network', `Нет связи с Яндекс Музыкой. Проверьте интернет или системный прокси. (${detail})`)
+  const method = options.method ?? 'GET'
+  const attempts = method === 'GET' || options.retryRead ? MAX_READ_ATTEMPTS : 1
+  for (let attempt = 0; attempt < attempts; attempt++) {
+    const timeout = AbortSignal.timeout(REQUEST_TIMEOUT_MS)
+    const signal = options.signal ? AbortSignal.any([options.signal, timeout]) : timeout
+    try {
+      const response = await net.fetch(url, { method, body: options.body, headers: options.headers, cache: 'no-store', signal })
+      if (attempt + 1 >= attempts || !isTransientStatus(response.status)) return response
+      // Do not retry early when the server asks us to wait longer.
+      const rawRetry = response.headers.get('retry-after')
+      const seconds = rawRetry === null ? NaN : Number(rawRetry)
+      const retryMs = Number.isFinite(seconds) ? Math.max(0, seconds * 1000)
+        : rawRetry ? Math.max(0, Date.parse(rawRetry) - Date.now()) : NaN
+      if (Number.isFinite(retryMs) && retryMs > 5000) return response
+      await response.body?.cancel().catch(() => undefined)
+      await new Promise(resolve => setTimeout(resolve, Number.isFinite(retryMs) ? retryMs : 350 * 2 ** attempt))
+    } catch (cause) {
+      if (options.signal?.aborted) throw new ApiError('network', 'Запрос отменён.')
+      if (attempt + 1 >= attempts) {
+        diagnostic(timeout.aborted ? 'network.timeout' : 'network.failed')
+        const detail = timeout.aborted ? 'Время ожидания истекло.' : 'Проверьте интернет или системный прокси.'
+        throw new ApiError('network', `Нет связи с Яндекс Музыкой. ${detail}`)
+      }
+      await new Promise(resolve => setTimeout(resolve, 350 * 2 ** attempt))
+    }
+    if (options.signal?.aborted) throw new ApiError('network', 'Запрос отменён.')
   }
+  throw new ApiError('network', 'Не удалось получить ответ от Яндекса.')
 }
 
-async function readJson(response: Response): Promise<Record<string, unknown>> {
+async function readJson(response: Response, allowEmpty = false): Promise<Record<string, unknown>> {
+  let payload: unknown
   try {
-    return (await response.json()) as Record<string, unknown>
+    const text = await response.text()
+    if (allowEmpty && !text.trim()) return {}
+    payload = JSON.parse(text)
   } catch {
-    return {}
+    if (!response.ok) return {}
+    throw new ApiError('server', 'Яндекс вернул некорректный ответ или прервал передачу данных.')
   }
+  if (!payload || typeof payload !== 'object' || Array.isArray(payload)) {
+    if (!response.ok) return {}
+    throw new ApiError('server', 'Неизвестный формат ответа Яндекс Музыки.')
+  }
+  return payload as Record<string, unknown>
 }
 
 function toApiError(status: number, payload: Record<string, unknown>): ApiError {
@@ -103,6 +141,8 @@ interface ApiRequestOptions {
   json?: unknown
   allowEmpty?: boolean
   client?: string
+  signal?: AbortSignal
+  retryRead?: boolean
 }
 
 async function apiRequest(token: string, path: string, options: ApiRequestOptions = {}): Promise<unknown> {
@@ -127,13 +167,16 @@ async function apiRequest(token: string, path: string, options: ApiRequestOption
   const response = await rawRequest(`${API_BASE}${path}`, {
     method: options.method ?? (body ? 'POST' : 'GET'),
     body,
-    headers
+    headers,
+    signal: options.signal,
+    retryRead: options.retryRead
   })
-  const payload = await readJson(response)
-  if (!response.ok) throw toApiError(response.status, payload)
+  const payload = await readJson(response, options.allowEmpty)
+  if (!response.ok) { diagnostic('api.http-error', response.status); throw toApiError(response.status, payload) }
   if (payload.result === null || payload.result === undefined) {
     if (options.allowEmpty) return null
-    throw new ApiError('unauthorized', 'Сессия Яндекса недействительна. Войдите снова.', 401)
+    diagnostic('api.missing-result')
+    throw new ApiError('server', 'Яндекс вернул ответ без данных.')
   }
   return payload.result
 }
@@ -149,7 +192,7 @@ function postJson(token: string, path: string, json: unknown, allowEmpty = false
 async function fetchTracksByRefs(
   token: string,
   refs: TrackShortRef[],
-  options: { skipUnavailable?: boolean } = {}
+  options: { skipUnavailable?: boolean; preserveMissing?: boolean } = {}
 ): Promise<Track[]> {
   if (refs.length === 0) return []
   const keys: string[] = []
@@ -172,7 +215,7 @@ async function fetchTracksByRefs(
       const chunk = chunks[nextChunk++]
       const form: Array<[string, string]> = [['with-positions', 'true']]
       for (const key of chunk) form.push(['track-ids', key])
-      const data = await apiRequest(token, '/tracks', { method: 'POST', form })
+      const data = await apiRequest(token, '/tracks', { method: 'POST', form, retryRead: true })
       if (Array.isArray(data)) fetched.push(...data)
     }
   }
@@ -181,8 +224,8 @@ async function fetchTracksByRefs(
 }
 
 export class YandexMusicApi {
-  async accountStatus(token: string): Promise<Account> {
-    const result = await apiRequest(token, '/account/status')
+  async accountStatus(token: string, signal?: AbortSignal): Promise<Account> {
+    const result = await apiRequest(token, '/account/status', { signal })
     return parseAccountStatus(result)
   }
 
@@ -194,6 +237,16 @@ export class YandexMusicApi {
       `/search?text=${encodeURIComponent(query)}&type=all&page=0&nocorrect=false`
     )
     return parseSearchResult(result)
+  }
+
+  async getAlbumTracks(token: string, id: string): Promise<Track[]> {
+    const raw = await apiRequest(token, `/albums/${encodeURIComponent(id)}/with-tracks`)
+    return parseAlbumTracks(raw)
+  }
+
+  async getArtistTracks(token: string, id: string): Promise<Track[]> {
+    const raw = await apiRequest(token, `/artists/${encodeURIComponent(id)}/tracks?page=0&page-size=50`)
+    return parseArtistTracks(raw)
   }
 
   private async getLosslessStream(token: string, trackId: string): Promise<StreamInfo | null> {
@@ -236,8 +289,9 @@ export class YandexMusicApi {
       try {
         const lossless = await this.getLosslessStream(token, id.split(':')[0])
         if (lossless) return lossless
-      } catch {
-        // Нет Плюса, трек без lossless или изменился API — откатываемся к download-info.
+      } catch (error) {
+        // Fallback only for a server-confirmed unavailable/unsupported format.
+        if (!(error instanceof ApiError) || ![400, 403, 404].includes(error.status ?? 0)) throw error
       }
     }
     const result = await apiRequest(token, `/tracks/${encodeURIComponent(id)}/download-info`)
@@ -261,27 +315,34 @@ export class YandexMusicApi {
     }
   }
 
-  async getCollection(token: string, uid: number): Promise<CollectionData> {
+  async getLibraryIndex(token: string, uid: number): Promise<{ likedRefs: TrackShortRef[]; dislikedIds: string[]; playlists: PlaylistSummary[] }> {
     const [likesResult, dislikesResult, playlistsResult] = await Promise.all([
       apiRequest(token, `/users/${uid}/likes/tracks`),
       apiRequest(token, `/users/${uid}/dislikes/tracks`),
-      apiRequest(token, `/users/${uid}/playlists/list`).catch(() => null)
+      apiRequest(token, `/users/${uid}/playlists/list`)
     ])
-    const likedRefs = parseTrackShortRefs(likesResult).slice(0, MAX_LIKED_TRACKS)
-    const likedTracks = await fetchTracksByRefs(token, likedRefs)
     return {
-      likedTracks,
+      likedRefs: parseTrackShortRefs(likesResult).slice(0, MAX_LIKED_TRACKS),
       dislikedIds: parseDislikedIds(dislikesResult),
-      playlists: playlistsResult === null ? [] : parsePlaylistsList(playlistsResult, uid)
+      playlists: parsePlaylistsList(playlistsResult, uid)
     }
   }
 
-  async getPlaylist(token: string, uid: number, kind: string): Promise<PlaylistDetail> {
+  async getLikedTracks(token: string, refs: TrackShortRef[]): Promise<Track[]> {
+    return fetchTracksByRefs(token, refs)
+  }
+
+  private async getPlaylistSnapshot(token: string, uid: number, kind: string) {
     const result = await apiRequest(token, `/users/${uid}/playlists/${encodeURIComponent(kind)}`)
     const detail = parsePlaylistDetail(result, uid)
     if (!detail) throw new ApiError('not_found', 'Яндекс не отдал данные плейлиста.')
-    const tracks = await fetchTracksByRefs(token, detail.trackRefs, { skipUnavailable: true })
-    return { playlist: detail.playlist, tracks, revision: detail.revision }
+    return detail
+  }
+
+  async getPlaylist(token: string, uid: number, kind: string): Promise<PlaylistDetail> {
+    const detail = await this.getPlaylistSnapshot(token, uid, kind)
+    const tracks = await fetchTracksByRefs(token, detail.trackRefs, { preserveMissing: true })
+    return { playlist: detail.playlist, tracks, revision: detail.revision, positions: detail.positions }
   }
 
   async createPlaylist(token: string, uid: number, title: string): Promise<PlaylistDetail> {
@@ -322,42 +383,38 @@ export class YandexMusicApi {
     return this.getPlaylist(token, uid, kind)
   }
 
-  async addTrackToPlaylist(
-    token: string,
-    uid: number,
-    kind: string,
-    trackId: string,
-    albumId: string | null
-  ): Promise<PlaylistDetail> {
-    const detail = await this.getPlaylist(token, uid, kind)
-    const cleanTrackId = trackId.trim().split(':')[0]
-    const cleanAlbumId = albumId?.trim() ?? ''
-    if (!cleanTrackId) throw new ApiError('not_found', 'Не указан трек для добавления.')
-    if (!cleanAlbumId) throw new ApiError('not_found', 'Не указан альбом трека — Яндекс не сможет добавить его в плейлист.')
-    const diff = [
-      {
-        op: 'insert',
-        at: detail.tracks.length,
-        tracks: [{ id: cleanTrackId, albumId: cleanAlbumId }]
-      }
-    ]
+  async addTrackToPlaylist(token: string, uid: number, kind: string, trackId: string, albumId: string | null): Promise<PlaylistDetail> {
+    return this.addTracksToPlaylist(token, uid, kind, [{ id: trackId, albumId }])
+  }
+
+  async addTracksToPlaylist(token: string, uid: number, kind: string, items: TrackShortRef[]): Promise<PlaylistDetail> {
+    if (!items.length || items.length > 200) throw new ApiError('unknown', 'Передайте от 1 до 200 треков.')
+    const tracks = items.map(({ id, albumId }) => {
+      const [baseId, embeddedAlbum] = id.trim().split(':')
+      const album = albumId?.trim() || embeddedAlbum || ''
+      if (!baseId || !album) throw new ApiError('not_found', 'Для добавления необходимы идентификаторы трека и альбома.')
+      return { id: baseId, albumId: album }
+    })
+    const detail = await this.getPlaylistSnapshot(token, uid, kind)
+    if (detail.playlist.trackCount > detail.rawTrackCount) throw new ApiError('unknown', 'Яндекс вернул неполный плейлист. Добавление отменено.')
+    const diff = [{ op: 'insert', at: detail.rawTrackCount, tracks }]
     return this.changePlaylist(token, uid, kind, diff, detail.revision)
   }
 
-  async removeTrackFromPlaylist(token: string, uid: number, kind: string, index: number): Promise<PlaylistDetail> {
-    const detail = await this.getPlaylist(token, uid, kind)
-    if (!Number.isInteger(index) || index < 0 || index >= detail.tracks.length) {
+  async removeTrackFromPlaylist(
+    token: string, uid: number, kind: string, index: number,
+    expected?: { revision: number; trackId: string; albumId: string | null }
+  ): Promise<PlaylistDetail> {
+    const detail = await this.getPlaylistSnapshot(token, uid, kind)
+    if (!Number.isInteger(index) || index < 0 || index >= detail.trackRefs.length) {
       throw new ApiError('not_found', 'Трек в плейлисте не найден.')
     }
-    const track = detail.tracks[index]
-    const diff = [
-      {
-        op: 'delete',
-        from: index,
-        to: index + 1,
-        tracks: [{ id: track.id.split(':')[0], albumId: track.albumId ?? '' }]
-      }
-    ]
+    const track = detail.trackRefs[index]
+    const position = detail.positions[index]
+    if (expected && (expected.revision !== detail.revision || expected.trackId.split(':')[0] !== track.id || expected.albumId !== track.albumId)) {
+      throw new ApiError('unknown', 'Плейлист изменился. Обновите список перед удалением.', 409)
+    }
+    const diff = [{ op: 'delete', from: position, to: position + 1, tracks: [{ id: track.id, albumId: track.albumId ?? '' }] }]
     return this.changePlaylist(token, uid, kind, diff, detail.revision)
   }
 
@@ -483,10 +540,11 @@ export class YandexMusicApi {
     albumId: string | null,
     durationSeconds: number,
     playedSeconds: number,
-    from: string
+    from: string,
+    endPositionSeconds = playedSeconds
   ): Promise<void> {
     const now = new Date().toISOString()
-    const playId = `${Math.floor(Math.random() * 1000)}-${Math.floor(Math.random() * 1000)}-${Math.floor(Math.random() * 1000)}`
+    const playId = `${randomInt(1000)}-${randomInt(1000)}-${randomInt(1000)}`
     const form: Array<[string, string]> = [
       ['track-id', trackId.trim().split(':')[0]],
       ['from-cache', 'false'],
@@ -496,7 +554,7 @@ export class YandexMusicApi {
       ['timestamp', now],
       ['track-length-seconds', String(Math.max(0, Math.round(durationSeconds)))],
       ['total-played-seconds', String(Math.max(0, Math.round(playedSeconds)))],
-      ['end-position-seconds', String(Math.max(0, Math.round(playedSeconds)))],
+      ['end-position-seconds', String(Math.max(0, Math.round(endPositionSeconds)))],
       ['album-id', albumId ?? ''],
       ['client-now', now]
     ]
@@ -507,11 +565,12 @@ export class YandexMusicApi {
   }
 }
 
-export async function oauthPost(url: string, fields: Record<string, string>): Promise<{ status: number; body: Record<string, unknown> }> {
+export async function oauthPost(url: string, fields: Record<string, string>, signal?: AbortSignal): Promise<{ status: number; body: Record<string, unknown> }> {
   const response = await rawRequest(url, {
     method: 'POST',
     body: new URLSearchParams(fields).toString(),
-    headers: { 'Content-Type': 'application/x-www-form-urlencoded' }
+    headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
+    signal
   })
   return { status: response.status, body: await readJson(response) }
 }

@@ -15,7 +15,7 @@ import type {
   WaveFeedbackType,
   WaveSessionState
 } from '../../shared/contract'
-import { ACCENTS, EQ_BANDS, emptyState, gardenBg, logo64, logo128 } from './assets'
+import { ACCENTS, emptyState, gardenBg, logo64, logo128 } from './assets'
 import { errorText, formatTime } from './format'
 import { AuthScreen } from './components/AuthScreen'
 import { CollectionView, type CollectionTab } from './components/CollectionView'
@@ -26,8 +26,10 @@ import { LyricsDrawer } from './components/LyricsDrawer'
 import { QueueDrawer } from './components/QueueDrawer'
 import { SearchSheet, type SearchTab } from './components/SearchSheet'
 import { SettingsDrawer } from './components/SettingsDrawer'
-import { Visualizer } from './components/Visualizer'
 import { WaveView } from './components/WaveView'
+import { AudioEngine } from './audio-engine'
+import { QueueNavigator } from '../../shared/queue'
+import { ListeningSession } from '../../shared/listening'
 import { newWaveTracks, nextWaveIndex, recentWaveIds, sameWaveQueue, trimWaveTracks, unplayedWaveIndices, waveTrackRef, WAVE_PREFETCH_THRESHOLD } from '../../shared/wave'
 
 type View = 'now' | 'search' | 'collection' | 'wave'
@@ -45,7 +47,6 @@ const DEFAULT_SETTINGS: AppSettings = {
   calmBackground: false,
   waveDiversity: 'default',
   waveLanguage: 'any',
-  visualizer: true,
   equalizerEnabled: false,
   equalizerBands: [0, 0, 0, 0, 0, 0]
 }
@@ -121,9 +122,12 @@ export default function App(): ReactNode {
   const waveFeedbackRef = useRef<Promise<void>>(Promise.resolve())
   const currentIndexRef = useRef(-1)
   const queueRef = useRef<Track[]>([])
-  const audioContextRef = useRef<AudioContext | null>(null)
-  const filtersRef = useRef<BiquadFilterNode[]>([])
-  const analyserRef = useRef<AnalyserNode | null>(null)
+  const audioEngineRef = useRef(new AudioEngine())
+  const navigatorRef = useRef(new QueueNavigator())
+  const listeningRef = useRef<ListeningSession | null>(null)
+  const mediaRequestRef = useRef(0)
+  const streamRetryRef = useRef(0)
+  const failedTracksRef = useRef(new Set<number>())
   const currentTimeRef = useRef(0)
   const pendingResumeRef = useRef<{ trackId: string; time: number } | null>(null)
   const playbackLoadedRef = useRef<number | null>(null)
@@ -154,11 +158,12 @@ export default function App(): ReactNode {
       unsubscribe()
       if (volumeTimer.current !== null) window.clearTimeout(volumeTimer.current)
       if (toastTimer.current !== null) window.clearTimeout(toastTimer.current)
+      audioEngineRef.current.dispose()
     }
   }, [])
 
   useEffect(() => {
-    if (auth.status === 'authenticated' && auth.account) void loadCollection()
+    if (auth.status === 'authenticated' && auth.account) void loadCollectionIndex()
   }, [auth.status, auth.account?.uid])
 
   useEffect(() => {
@@ -186,6 +191,7 @@ export default function App(): ReactNode {
             setQueue(state.queue)
             currentIndexRef.current = index
             setCurrentIndex(index)
+            if (state.navigation) navigatorRef.current.restore(state.queue, state.navigation)
             if (state.currentTime > 1) {
               currentTimeRef.current = state.currentTime
               setCurrentTime(state.currentTime)
@@ -223,6 +229,7 @@ export default function App(): ReactNode {
       currentIndex,
       currentTime: audioRef.current && audioRef.current.src ? audioRef.current.currentTime : currentTimeRef.current,
       shuffle,
+      navigation: navigatorRef.current.snapshot(),
       repeat,
       waveSession: waveRef.current,
       waveTracks: waveTracksRef.current
@@ -232,6 +239,7 @@ export default function App(): ReactNode {
       void window.musicGarden.savePlaybackState(snapshot()).catch(() => undefined)
     }, 5000)
     const onUnload = (): void => {
+      finishListening()
       void window.musicGarden.savePlaybackState(snapshot()).catch(() => undefined)
     }
     window.addEventListener('beforeunload', onUnload)
@@ -262,6 +270,9 @@ export default function App(): ReactNode {
 
   useEffect(() => {
     const unsubscribe = window.musicGarden.onControlCommand((command) => {
+      const accepted = command.action === 'volume' || (auth.status === 'authenticated' && queueRef.current.length > 0)
+      if (command.requestId) window.musicGarden.acknowledgeControl(command.requestId, accepted)
+      if (!accepted) return
       if (command.action === 'toggle') togglePlay()
       else if (command.action === 'play') {
         const audio = audioRef.current
@@ -277,7 +288,7 @@ export default function App(): ReactNode {
       }
     })
     return unsubscribe
-  }, [queue, currentIndex, isPlaying, shuffle, repeat, duration, currentTime, wave, settings.volume])
+  }, [queue, currentIndex, isPlaying, shuffle, repeat, duration, currentTime, wave, settings.volume, auth.status])
 
   useEffect(() => {
     const unsubscribe = window.musicGarden.onPlayerCommand((command) => {
@@ -289,18 +300,42 @@ export default function App(): ReactNode {
   }, [queue, currentIndex, isPlaying, shuffle, repeat, duration, currentTime, wave])
 
   useEffect(() => {
+    if (!('mediaSession' in navigator)) return
+    const media = navigator.mediaSession
+    media.metadata = currentTrack ? new MediaMetadata({
+      title: currentTrack.title, artist: currentTrack.artists.map(artist => artist.name).join(', '),
+      album: currentTrack.albumTitle ?? '',
+      artwork: currentTrack.coverUrl ? [{ src: currentTrack.coverUrl }] : []
+    }) : null
+    media.playbackState = currentTrack ? isPlaying ? 'playing' : 'paused' : 'none'
+  }, [currentTrack, isPlaying])
+
+  useEffect(() => {
+    if (!('mediaSession' in navigator)) return
+    const media = navigator.mediaSession
+    const handlers: Partial<Record<MediaSessionAction, MediaSessionActionHandler>> = {
+      play: () => { if (audioRef.current?.paused) togglePlay() },
+      pause: () => audioRef.current?.pause(),
+      nexttrack: () => playNext(false),
+      previoustrack: () => playPrev(),
+      seekto: details => { if (typeof details.seekTime === 'number') seek(details.seekTime) }
+    }
+    for (const [action, handler] of Object.entries(handlers)) {
+      try { media.setActionHandler(action as MediaSessionAction, handler) } catch { /* not supported on this OS */ }
+    }
+    return () => { for (const action of Object.keys(handlers)) {
+      try { media.setActionHandler(action as MediaSessionAction, null) } catch { /* not supported */ }
+    } }
+  }, [queue, currentIndex, shuffle, repeat, settings.quality])
+
+  useEffect(() => {
     if (overlay === 'lyrics' && currentTrack && lyrics?.trackId !== currentTrack.id) {
       void loadLyrics(currentTrack.id)
     }
   }, [overlay, currentTrack?.id])
 
   useEffect(() => {
-    const context = audioContextRef.current
-    if (!context) return
-    filtersRef.current.forEach((filter, index) => {
-      const gain = settings.equalizerEnabled ? settings.equalizerBands[index] ?? 0 : 0
-      filter.gain.setTargetAtTime(gain, context.currentTime, 0.02)
-    })
+    audioEngineRef.current.update(settings)
   }, [settings.equalizerEnabled, settings.equalizerBands])
 
   useEffect(() => {
@@ -344,6 +379,12 @@ export default function App(): ReactNode {
   function changeQuality(quality: Quality): void {
     setSettings((prev) => ({ ...prev, quality }))
     persistSettings({ quality })
+    const audio = audioRef.current
+    const track = queueRef.current[currentIndexRef.current]
+    if (track && audio && !audio.paused && quality !== settings.quality) {
+      pendingResumeRef.current = { trackId: track.id, time: audio.currentTime }
+      void playAt(currentIndexRef.current, queueRef.current, true, true, quality)
+    }
   }
 
   function changeVolume(volume: number): void {
@@ -354,11 +395,6 @@ export default function App(): ReactNode {
       volumeTimer.current = null
       persistSettings({ volume })
     }, 350)
-  }
-
-  function changeVisualizer(visualizer: boolean): void {
-    setSettings((prev) => ({ ...prev, visualizer }))
-    persistSettings({ visualizer })
   }
 
   function changeEqualizerEnabled(equalizerEnabled: boolean): void {
@@ -372,41 +408,6 @@ export default function App(): ReactNode {
     persistSettings({ equalizerBands: bands })
   }
 
-  function ensureAudioGraph(): void {
-    const audio = audioRef.current
-    if (!audio || audioContextRef.current) return
-    const AudioCtor = window.AudioContext
-    if (!AudioCtor) return
-    try {
-      const context = new AudioCtor()
-      const source = context.createMediaElementSource(audio)
-      const filters = EQ_BANDS.map((band, index) => {
-        const filter = context.createBiquadFilter()
-        filter.type = index === 0 ? 'lowshelf' : index === EQ_BANDS.length - 1 ? 'highshelf' : 'peaking'
-        filter.frequency.value = band.freq
-        filter.Q.value = index === 0 || index === EQ_BANDS.length - 1 ? 0.7 : 1.1
-        filter.gain.value = settings.equalizerEnabled ? settings.equalizerBands[index] ?? 0 : 0
-        return filter
-      })
-      let node: AudioNode = source
-      for (const filter of filters) {
-        node.connect(filter)
-        node = filter
-      }
-      const analyser = context.createAnalyser()
-      analyser.fftSize = 256
-      analyser.smoothingTimeConstant = 0.72
-      node.connect(analyser)
-      analyser.connect(context.destination)
-      audioContextRef.current = context
-      filtersRef.current = filters
-      analyserRef.current = analyser
-      void context.resume().catch(() => undefined)
-    } catch {
-      // Web Audio недоступен или поток не разрешает CORS — плеер продолжит работать через HTML5 audio.
-    }
-  }
-
   function showToast(kind: ToastKind, text: string): void {
     setToast({ kind, text })
     if (toastTimer.current !== null) window.clearTimeout(toastTimer.current)
@@ -416,12 +417,26 @@ export default function App(): ReactNode {
     }, kind === 'error' ? 4500 : 2600)
   }
 
-  async function loadCollection(): Promise<void> {
+  async function loadCollectionIndex(): Promise<void> {
+    const requestId = ++collectionRequestRef.current
+    try {
+      const index = await window.musicGarden.getCollectionIndex()
+      if (requestId !== collectionRequestRef.current) return
+      const nextFeedback: Record<string, TrackFeedback> = {}
+      for (const id of index.dislikedIds) nextFeedback[id] = 'dislike'
+      for (const id of index.likedIds) nextFeedback[id] = 'like'
+      setFeedback(nextFeedback)
+    } catch (error) {
+      if (requestId === collectionRequestRef.current) setCollectionError(errorText(error))
+    }
+  }
+
+  async function loadCollection(force = false): Promise<void> {
     const requestId = ++collectionRequestRef.current
     setCollectionLoading(true)
     setCollectionError(null)
     try {
-      const data = await window.musicGarden.getCollection()
+      const data = await window.musicGarden.getCollection(force)
       if (requestId !== collectionRequestRef.current) return
       setCollection(data)
       const nextFeedback: Record<string, TrackFeedback> = {}
@@ -499,9 +514,11 @@ export default function App(): ReactNode {
 
   async function removePlaylistTrack(index: number): Promise<void> {
     const kind = playlistKind
-    if (!kind) return
+    const selected = selectedPlaylist
+    const track = selected?.tracks[index]
+    if (!kind || !selected || !track) return
     try {
-      const detail = await window.musicGarden.removeTrackFromPlaylist(kind, index)
+      const detail = await window.musicGarden.removeTrackFromPlaylist(kind, index, selected.revision, track.id, track.albumId)
       setSelectedPlaylist(detail)
       showToast('success', 'Трек убран из плейлиста')
       await loadCollection()
@@ -640,28 +657,22 @@ export default function App(): ReactNode {
     }).catch((error) => { console.warn('Не удалось передать обратную связь волны:', errorText(error)) })
   }
 
-  function reportPlayed(track: Track, playedSeconds: number, finished: boolean): void {
-    const seconds = Math.max(0, Math.round(playedSeconds))
-    const activeWave = sameWaveQueue(queueRef.current, waveTracksRef.current) ? waveRef.current : null
-    void window.musicGarden
-      .reportPlay(
-        track.id,
-        track.albumId,
-        Math.round(track.durationMs / 1000),
-        seconds,
-        activeWave ? 'my-wave' : 'music-garden-desktop'
-      )
-      .catch(() => undefined)
-    if (activeWave && waveBatchRef.current.has(waveTrackRef(track))) {
-      sendWave(
-        activeWave,
-        {
-          type: finished ? 'trackFinished' : 'skip',
-          trackId: waveTrackRef(track),
-          totalPlayedSeconds: seconds
-        },
-        track
-      )
+  function finishListening(completed = false): void {
+    const session = listeningRef.current
+    if (!session) return
+    listeningRef.current = null
+    const event = session.finish(audioRef.current?.currentTime ?? currentTimeRef.current, completed)
+    if (event.playedSeconds < 1 && !completed) return
+    const track = event.track
+    void window.musicGarden.recordHistory(event).then(() => {
+      if (view === 'collection' && collectionTab === 'history') void loadHistory()
+    }).catch((error) => console.warn('Не удалось сохранить историю:', errorText(error)))
+    void window.musicGarden.reportPlay(track.id, track.albumId, Math.round(track.durationMs / 1000),
+      event.playedSeconds, session.source, event.endPositionSeconds).catch(error => console.warn('Не удалось передать прослушивание:', errorText(error)))
+    const waveSession = waveRef.current
+    if (session.source === 'my-wave' && waveSession && waveBatchRef.current.has(waveTrackRef(track))) {
+      sendWave(waveSession, { type: completed ? 'trackFinished' : 'skip', trackId: waveTrackRef(track),
+        totalPlayedSeconds: event.playedSeconds }, track)
     }
   }
 
@@ -688,6 +699,8 @@ export default function App(): ReactNode {
         playedIds: [],
         trackBatches
       }
+      finishListening()
+      audioRef.current?.pause()
       waveRef.current = session
       waveTracksRef.current = tracks
       waveBatchRef.current = new Map(Object.entries(trackBatches))
@@ -797,7 +810,7 @@ export default function App(): ReactNode {
         if (!session) return
         index = nextWaveIndex(waveTracksRef.current, session.playedIds ?? [], shuffle)
       }
-      if (index >= 0) void playAt(index, waveTracksRef.current)
+      if (index >= 0) void playAt(index, waveTracksRef.current, true)
       else {
         setIsPlaying(false)
         setTrackError('Не удалось получить новые треки волны. Нажмите «Следующий», чтобы повторить.')
@@ -827,7 +840,11 @@ export default function App(): ReactNode {
   }
 
   async function logout(): Promise<void> {
+    finishListening()
     playRequestRef.current += 1
+    audioEngineRef.current.dispose()
+    navigatorRef.current = new QueueNavigator()
+    failedTracksRef.current.clear()
     waveGenerationRef.current += 1
     waveRefillRef.current = null
     waveAdvanceRef.current = false
@@ -933,14 +950,23 @@ export default function App(): ReactNode {
     if (collectionTab === 'history') void loadHistory()
   }
 
-  async function playAt(index: number, list: Track[] = queue): Promise<void> {
+  async function playAt(index: number, list: Track[] = queueRef.current, navigated = false, recovering = false, requestedQuality = settings.quality): Promise<void> {
     const track = list[index]
     if (!track) return
     if (!track.available) {
       setTrackError('Яндекс помечает этот трек как недоступный для воспроизведения.')
       return
     }
+    const audio = audioRef.current
+    if (!recovering) {
+      finishListening()
+      streamRetryRef.current = 0
+      if (!navigated || list !== queueRef.current) failedTracksRef.current.clear()
+      navigatorRef.current.select(list, index, navigated)
+    } else listeningRef.current?.pause()
+    audio?.pause()
     const requestId = ++playRequestRef.current
+    mediaRequestRef.current = 0
     currentIndexRef.current = index
     setCurrentIndex(index)
     if (list !== queueRef.current) {
@@ -954,18 +980,22 @@ export default function App(): ReactNode {
       waveRef.current = updated
       setWave(updated)
     }
-    setCurrentTime(0)
-    setDuration(0)
+    if (!recovering) {
+      setCurrentTime(0)
+      setDuration(0)
+      setStreamInfo(null)
+    }
     setLoadingTrack(true)
     setTrackError(null)
     try {
-      const stream = await window.musicGarden.getStream(track.id, settings.quality)
+      const stream = await window.musicGarden.getStream(track.id, requestedQuality)
       if (requestId !== playRequestRef.current) return
       setStreamInfo(stream)
-      const audio = audioRef.current
       if (!audio) return
-      ensureAudioGraph()
-      void audioContextRef.current?.resume().catch(() => undefined)
+      try { await audioEngineRef.current.attach(audio, settings) }
+      catch (error) { console.warn('Эквалайзер недоступен:', errorText(error)) }
+      if (requestId !== playRequestRef.current) return
+      mediaRequestRef.current = requestId
       audio.src = stream.url
       audio.volume = settings.volume
       audio.load()
@@ -974,6 +1004,7 @@ export default function App(): ReactNode {
       if (pendingResume && pendingResume.trackId === track.id && pendingResume.time > 1) {
         const targetTime = Math.min(pendingResume.time, Math.max(0, (duration || track.durationMs / 1000) - 1))
         const applyResume = (): void => {
+          if (requestId !== playRequestRef.current) return
           try {
             audio.currentTime = targetTime
             currentTimeRef.current = targetTime
@@ -985,17 +1016,15 @@ export default function App(): ReactNode {
         if (audio.readyState >= 1) applyResume()
         else audio.addEventListener('loadedmetadata', applyResume, { once: true })
       }
+      if (!recovering || !listeningRef.current) {
+        listeningRef.current = new ListeningSession(track, undefined, session ? 'my-wave' : 'music-garden-desktop')
+      }
       await audio.play()
-      // Локальная история: пишем сами в момент старта трека, не полагаясь на /music-history Яндекса.
-      void window.musicGarden
-        .recordHistory(track)
-        .then(() => {
-          if (view === 'collection' && collectionTab === 'history') void loadHistory()
-        })
-        .catch(() => undefined)
+      if (requestId !== playRequestRef.current) return
+      listeningRef.current?.resume()
       const activeWave = sameWaveQueue(queueRef.current, waveTracksRef.current) ? waveRef.current : null
       if (requestId === playRequestRef.current && activeWave) {
-        if (waveBatchRef.current.has(waveTrackRef(track))) {
+        if (!recovering && waveBatchRef.current.has(waveTrackRef(track))) {
           sendWave(activeWave, { type: 'trackStarted', trackId: waveTrackRef(track) }, track)
         }
         if (unplayedWaveIndices(waveTracksRef.current, activeWave.playedIds ?? []).length <= WAVE_PREFETCH_THRESHOLD) {
@@ -1012,55 +1041,54 @@ export default function App(): ReactNode {
     }
   }
 
+  function recoverStream(): void {
+    const track = queueRef.current[currentIndexRef.current]
+    const audio = audioRef.current
+    if (!track || !audio || mediaRequestRef.current !== playRequestRef.current) return
+    if (streamRetryRef.current < 1) {
+      streamRetryRef.current++
+      pendingResumeRef.current = { trackId: track.id, time: audio.currentTime || currentTimeRef.current }
+      void playAt(currentIndexRef.current, queueRef.current, true, true)
+    } else {
+      failedTracksRef.current.add(currentIndexRef.current)
+      finishListening()
+      setTrackError('Поток недоступен. Переходим к следующему треку.')
+      playNext(true, true)
+    }
+  }
+
   function togglePlay(): void {
     const audio = audioRef.current
     if (!audio) return
-    if (!audio.src) {
-      if (currentTrack) void playAt(currentIndex, queue)
+    if (loadingTrack) return
+    if (!audio.src || audio.error || mediaRequestRef.current !== playRequestRef.current) {
+      if (queueRef.current[currentIndexRef.current]) void playAt(currentIndexRef.current, queueRef.current)
       return
     }
     if (audio.paused) void audio.play().catch((error) => setTrackError(errorText(error)))
     else audio.pause()
   }
 
-  function playNext(auto = false): void {
-    if (queue.length === 0) return
-    if (waveAdvanceRef.current && sameWaveQueue(queueRef.current, waveTracksRef.current)) return
-    const audio = audioRef.current
-    if (currentTrack && auto && audio && audio.ended) {
-      reportPlayed(currentTrack, duration || currentTrack.durationMs / 1000, true)
-    } else if (currentTrack && !auto && currentTime > 3) {
-      reportPlayed(currentTrack, currentTime, false)
-    }
-    if (auto && repeat === 'one' && currentIndex >= 0) {
-      void playAt(currentIndex, queue)
+  function playNext(auto = false, skipFailure = false): void {
+    const list = queueRef.current
+    const index = currentIndexRef.current
+    if (!list.length) return
+    const isWave = waveRef.current && sameWaveQueue(list, waveTracksRef.current)
+    if (waveAdvanceRef.current && isWave) return
+    if (auto && !skipFailure) finishListening(true)
+    if (auto && !skipFailure && repeat === 'one' && list[index]?.available) {
+      void playAt(index, list, true)
       return
     }
-    if (waveRef.current && sameWaveQueue(queueRef.current, waveTracksRef.current)) {
+    if (isWave) {
+      // Manual retries clean the failure budget; repeated media failures stop instead of looping forever.
+      if (skipFailure && failedTracksRef.current.size >= 3) { setIsPlaying(false); return }
       void advanceWave()
       return
     }
-    if (queue.length === 1) {
-      if (auto) {
-        if (repeat === 'all') void playAt(0, queue)
-        else setIsPlaying(false)
-      } else void playAt(0, queue)
-      return
-    }
-    if (shuffle) {
-      let next = currentIndex
-      while (next === currentIndex) next = Math.floor(Math.random() * queue.length)
-      void playAt(next, queue)
-      return
-    }
-    if (currentIndex < queue.length - 1) {
-      void playAt(currentIndex + 1, queue)
-      return
-    }
-    if (auto) {
-      if (repeat === 'all') void playAt(0, queue)
-      else setIsPlaying(false)
-    } else void playAt(0, queue)
+    const next = navigatorRef.current.next(list, index, shuffle, repeat === 'all' || !auto, failedTracksRef.current)
+    if (next >= 0) void playAt(next, list, true)
+    else { finishListening(); setIsPlaying(false); if (skipFailure) setTrackError('Нет доступных треков в очереди.') }
   }
 
   function playPrev(): void {
@@ -1070,28 +1098,27 @@ export default function App(): ReactNode {
       setCurrentTime(0)
       return
     }
-    if (currentTrack && currentTime > 0) reportPlayed(currentTrack, currentTime, false)
-    if (queue.length === 0) return
-    if (queue.length === 1) {
-      void playAt(0, queue)
-      return
-    }
-    if (shuffle) {
-      let prev = currentIndex
-      while (prev === currentIndex) prev = Math.floor(Math.random() * queue.length)
-      void playAt(prev, queue)
-      return
-    }
-    if (currentIndex > 0) void playAt(currentIndex - 1, queue)
-    else if (repeat === 'all') void playAt(queue.length - 1, queue)
-    else if (currentIndex >= 0) void playAt(currentIndex, queue)
+    const list = queueRef.current
+    const current = currentIndexRef.current
+    if (!list.length) return
+    let previous: number
+    if (waveRef.current && sameWaveQueue(list, waveTracksRef.current)) {
+      const played = waveRef.current.playedIds ?? []
+      const id = list[current] ? waveTrackRef(list[current]) : ''
+      const previousId = played[played.lastIndexOf(id) - 1]
+      previous = list.findIndex(track => waveTrackRef(track) === previousId)
+      if (previous < 0) previous = current
+    } else previous = navigatorRef.current.previous(list, current, shuffle, repeat === 'all')
+    if (previous >= 0) void playAt(previous, list, true)
   }
 
   function seek(value: number): void {
     const audio = audioRef.current
     if (!audio) return
-    audio.currentTime = value
-    setCurrentTime(value)
+    if (!Number.isFinite(value) || !Number.isFinite(audio.duration)) return
+    const target = Math.min(audio.duration, Math.max(0, value))
+    audio.currentTime = target
+    setCurrentTime(target)
   }
 
   function cycleRepeat(): void {
@@ -1205,24 +1232,14 @@ export default function App(): ReactNode {
       {view === 'now' && currentTrack && (
         <main className="gg-stage">
           <div className="gg-cover-wrap">
-            {settings.visualizer ? (
-              <Visualizer
-                analyserRef={analyserRef}
-                active={isPlaying}
-                enabled={settings.visualizer}
-                color={accent.accent}
-                soft={accent.soft}
-              />
-            ) : (
-              <Cover
-                key={currentTrack.id}
-                src={currentTrack.coverUrl}
-                alt={`Обложка: ${currentTrack.title}`}
-                className="gg-cover"
-              />
-            )}
+            <Cover
+              key={currentTrack.id}
+              src={currentTrack.coverUrl}
+              alt={`Обложка: ${currentTrack.title}`}
+              className="gg-cover"
+            />
             <div className="gg-cover-caption">
-              <span>{settings.visualizer ? 'визуализатор' : 'обложка'} · «{currentTrack.albumTitle ?? currentTrack.title}»</span>
+              <span>обложка · «{currentTrack.albumTitle ?? currentTrack.title}»</span>
               <span>{streamInfo ? `${streamInfo.codec} · ${streamInfo.bitrateKbps || '—'} кбит/с` : 'Яндекс Музыка'}</span>
             </div>
           </div>
@@ -1372,7 +1389,7 @@ export default function App(): ReactNode {
           }}
           onRefresh={() => {
             if (collectionTab === 'history') void loadHistory()
-            else void loadCollection()
+            else void loadCollection(true)
           }}
           onClose={openNow}
           onSearch={openSearch}
@@ -1543,7 +1560,6 @@ export default function App(): ReactNode {
           onCalm={changeCalm}
           onQuality={changeQuality}
           onVolume={changeVolume}
-          onVisualizer={changeVisualizer}
           onEqualizerEnabled={changeEqualizerEnabled}
           onEqualizerBands={changeEqualizerBands}
           onLogout={() => void logout()}
@@ -1574,18 +1590,19 @@ export default function App(): ReactNode {
         ref={audioRef}
         preload="auto"
         crossOrigin="anonymous"
-        onPlay={() => setIsPlaying(true)}
-        onPause={() => setIsPlaying(false)}
+        onPlaying={() => { setIsPlaying(true); listeningRef.current?.resume() }}
+        onWaiting={() => listeningRef.current?.pause()}
+        onPause={() => { setIsPlaying(false); listeningRef.current?.pause() }}
         onTimeUpdate={(event) => setCurrentTime(event.currentTarget.currentTime)}
         onDurationChange={(event) => {
           const value = event.currentTarget.duration
           setDuration(Number.isFinite(value) ? value : 0)
         }}
-        onEnded={() => playNext(true)}
+        onEnded={() => { if (mediaRequestRef.current === playRequestRef.current) playNext(true) }}
         onError={(event) => {
           const audio = event.currentTarget
           if (!audio.src || audio.error?.code === 1) return
-          setTrackError('Не удалось воспроизвести поток. Возможно, ссылка устарела — нажмите play ещё раз.')
+          recoverStream()
         }}
       />
       <span className="gg-credit" title="Автор: NRLRM">NRLRM</span>

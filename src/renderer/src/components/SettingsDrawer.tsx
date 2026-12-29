@@ -12,7 +12,6 @@ interface SettingsDrawerProps {
   onCalm: (calm: boolean) => void
   onQuality: (quality: Quality) => void
   onVolume: (volume: number) => void
-  onVisualizer: (visualizer: boolean) => void
   onEqualizerEnabled: (enabled: boolean) => void
   onEqualizerBands: (bands: number[]) => void
   onLogout: () => void
@@ -28,7 +27,6 @@ export function SettingsDrawer({
   onCalm,
   onQuality,
   onVolume,
-  onVisualizer,
   onEqualizerEnabled,
   onEqualizerBands,
   onLogout,
@@ -133,7 +131,7 @@ export function SettingsDrawer({
           </section>
 
           <section className="gg-settings-section">
-            <span className="gg-settings-title">Эквалайзер и визуализатор</span>
+            <span className="gg-settings-title">Эквалайзер</span>
             <div className="gg-toggle-row">
               <div>
                 <b>Эквалайзер</b>
@@ -193,21 +191,6 @@ export function SettingsDrawer({
                   </label>
                 )
               })}
-            </div>
-            <div className="gg-toggle-row gg-visualizer-toggle">
-              <div>
-                <b>Визуализатор</b>
-                <span>Заменяет обложку на экране «Сейчас»</span>
-              </div>
-              <button
-                type="button"
-                className="gg-switch"
-                aria-pressed={settings.visualizer}
-                aria-label="Визуализатор"
-                onClick={() => onVisualizer(!settings.visualizer)}
-              >
-                <i />
-              </button>
             </div>
           </section>
 

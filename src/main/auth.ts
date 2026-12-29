@@ -24,7 +24,15 @@ function describeOauthError(body: Record<string, unknown>, fallback: string): st
  */
 export class AuthService {
   private token: string | null = null
+  private allowSavedToken = true
   private generation = 0
+  private controller = new AbortController()
+
+  private newGeneration(): number {
+    this.controller.abort()
+    this.controller = new AbortController()
+    return ++this.generation
+  }
   private state: AuthState = { status: 'loading' }
   private restoring: Promise<void> | null = null
   private readonly tokenFile: string
@@ -81,20 +89,24 @@ export class AuthService {
 
   private async restore(): Promise<void> {
     if (this.restoring) return this.restoring
+    const generation = this.generation
+    const signal = this.controller.signal
     this.restoring = (async () => {
-      if (!this.token) this.token = this.loadToken()
+      if (!this.token && this.allowSavedToken) this.token = this.loadToken()
       if (!this.token) {
         this.publish({ status: 'idle', secureStorage: this.secureStorage })
         return
       }
       try {
-        const account = await this.api.accountStatus(this.token)
+        const account = await this.api.accountStatus(this.token, signal)
+        if (generation !== this.generation) return
         this.publish({
           status: 'authenticated',
           account,
           secureStorage: this.secureStorage
         })
       } catch (cause) {
+        if (generation !== this.generation) return
         if (cause instanceof ApiError && cause.code === 'unauthorized') {
           this.token = null
           this.clearTokenFile()
@@ -119,7 +131,7 @@ export class AuthService {
   }
 
   async getState(): Promise<AuthState> {
-    if (!this.token) this.token = this.loadToken()
+    if (!this.token && this.allowSavedToken) this.token = this.loadToken()
     if (
       this.state.status === 'loading' ||
       (this.token && this.state.status !== 'authenticated' && this.state.status !== 'pending')
@@ -130,14 +142,15 @@ export class AuthService {
   }
 
   async startDevice(): Promise<DeviceLogin> {
-    this.generation += 1
-    const generation = this.generation
+    const generation = this.newGeneration()
+    const signal = this.controller.signal
     try {
       const { status, body } = await oauthPost(DEVICE_CODE_URL, {
         client_id: CLIENT_ID,
         device_id: 'music-garden-desktop-client',
         device_name: 'Музыкальный Сад'
-      })
+      }, signal)
+      if (generation !== this.generation) throw new Error('Вход отменён.')
       if (status < 200 || status >= 300 || !body.device_code || !body.user_code) {
         throw new ApiError('unknown', describeOauthError(body, 'Яндекс не выдал код для входа.'), status)
       }
@@ -152,13 +165,14 @@ export class AuthService {
       return device
     } catch (cause) {
       const message = cause instanceof Error ? cause.message : 'Не удалось начать вход в Яндекс.'
-      this.publish({ status: 'error', error: message, secureStorage: this.secureStorage })
+      if (generation === this.generation) this.publish({ status: 'error', error: message, secureStorage: this.secureStorage })
       throw cause
     }
   }
 
   private async poll(generation: number, deviceCode: string, initialIntervalMs: number, expiresInMs: number): Promise<void> {
     const startedAt = Date.now()
+    const signal = this.controller.signal
     let intervalMs = initialIntervalMs
     while (generation === this.generation) {
       await delay(intervalMs)
@@ -177,12 +191,16 @@ export class AuthService {
           code: deviceCode,
           client_id: CLIENT_ID,
           client_secret: CLIENT_SECRET
-        })
+        }, signal)
+        if (generation !== this.generation) return
         const error = typeof body.error === 'string' ? body.error : ''
         if (typeof body.access_token === 'string' && body.access_token) {
-          this.token = body.access_token
-          this.saveToken(this.token)
-          const account: Account = await this.api.accountStatus(this.token)
+          const token = body.access_token
+          const account: Account = await this.api.accountStatus(token, signal)
+          if (generation !== this.generation) return
+          this.token = token
+          this.allowSavedToken = true
+          this.saveToken(token)
           this.publish({
             status: 'authenticated',
             account,
@@ -202,6 +220,7 @@ export class AuthService {
         })
         return
       } catch (cause) {
+        if (generation !== this.generation) return
         this.publish({
           status: 'error',
           error: cause instanceof Error ? cause.message : 'Не удалось завершить вход.',
@@ -213,7 +232,7 @@ export class AuthService {
   }
 
   async cancel(): Promise<void> {
-    this.generation += 1
+    this.newGeneration()
     this.publish({
       status: this.token ? 'authenticated' : 'idle',
       account: this.state.account,
@@ -222,14 +241,15 @@ export class AuthService {
   }
 
   async logout(): Promise<void> {
-    this.generation += 1
+    this.newGeneration()
     this.token = null
+    this.allowSavedToken = false
     this.clearTokenFile()
     this.publish({ status: 'idle', secureStorage: this.secureStorage })
   }
 
   async requireToken(): Promise<string> {
-    if (!this.token) this.token = this.loadToken()
+    if (!this.token && this.allowSavedToken) this.token = this.loadToken()
     if (!this.token) throw new ApiError('unauthorized', 'Вы не вошли в аккаунт Яндекса.', 401)
     return this.token
   }

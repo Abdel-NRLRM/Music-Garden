@@ -104,6 +104,14 @@ export function parseSearchResult(result: unknown): SearchResult {
   }
 }
 
+export function parseAlbumTracks(result: unknown): Track[] {
+  return asArray(asObject(result).volumes).flatMap(volume => asArray(volume)).map(mapTrack).filter(track => track.id)
+}
+
+export function parseArtistTracks(result: unknown): Track[] {
+  return asArray(asObject(result).tracks).map(mapTrack).filter(track => track.id)
+}
+
 export interface TrackShortRef {
   id: string
   albumId: string | null
@@ -282,6 +290,8 @@ export function parseLyricsText(rawText: string, trackId: string): LyricsResult 
 export interface ParsedPlaylistDetail {
   playlist: PlaylistSummary
   trackRefs: TrackShortRef[]
+  positions: number[]
+  rawTrackCount: number
   revision: number
 }
 
@@ -289,18 +299,22 @@ export function parsePlaylistDetail(result: unknown, ownUid: number | null): Par
   const raw = asObject(result)
   const playlist = parsePlaylistSummary(raw, ownUid)
   if (!playlist) return null
-  const trackRefs = asArray(raw.tracks)
-    .map(parseTrackShortRef)
-    .filter((ref): ref is TrackShortRef => ref !== null)
+  const rawTracks = asArray(raw.tracks)
+  const entries = rawTracks.flatMap((item, position) => {
+    const ref = parseTrackShortRef(item)
+    return ref ? [{ ref, position }] : []
+  })
+  const trackRefs = entries.map(({ ref }) => ref)
+  const positions = entries.map(({ position }) => position)
   const revisionRaw = Number(raw.revision)
   const revision = Number.isFinite(revisionRaw) && revisionRaw >= 0 ? Math.trunc(revisionRaw) : 0
-  return { playlist, trackRefs, revision }
+  return { playlist, trackRefs, positions, rawTrackCount: rawTracks.length, revision }
 }
 
 export function orderTracksByRefs(
   values: unknown[],
   refs: TrackShortRef[],
-  options: { skipUnavailable?: boolean } = {}
+  options: { skipUnavailable?: boolean; preserveMissing?: boolean } = {}
 ): Track[] {
   const tracks = asArray(values)
     .map(mapTrack)
@@ -318,8 +332,14 @@ export function orderTracksByRefs(
   const result: Track[] = []
   for (const ref of refs) {
     const simpleId = ref.id.split(':')[0]
-    const track = exact.get(`${simpleId}:${ref.albumId ?? ''}`) ?? byId.get(simpleId)?.[0]
-    if (!track) continue
+    const track = exact.get(`${simpleId}:${ref.albumId ?? ''}`) ?? (options.preserveMissing && ref.albumId ? undefined : byId.get(simpleId)?.[0])
+    if (!track) {
+      if (options.preserveMissing) result.push({
+        id: ref.id, albumId: ref.albumId, title: 'Недоступный трек', artists: [], albumTitle: null,
+        coverUrl: null, durationMs: 0, available: false, explicit: false
+      })
+      continue
+    }
     if (options.skipUnavailable && !track.available) continue
     result.push(track)
   }

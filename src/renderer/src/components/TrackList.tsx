@@ -33,7 +33,7 @@ export function TrackList({
   const [visible, setVisible] = useState(100)
   useEffect(() => {
     setVisible(100)
-  }, [tracks])
+  }, [label])
   const shownTracks = tracks.slice(0, visible)
   return (
     <div className="gg-track-list" role="list" aria-label={label}>

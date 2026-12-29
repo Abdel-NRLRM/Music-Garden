@@ -78,6 +78,14 @@ describe('состояние плеера', () => {
     })
   })
 
+  it('восстанавливает последнюю целую резервную копию', () => {
+    const { dir, db } = makeStore()
+    db.save(7, { queue: [track('1')], currentIndex: 0 })
+    db.save(7, { queue: [track('2')], currentIndex: 0 })
+    writeFileSync(join(dir, 'playback-7.json'), '{damaged')
+    expect(db.get(7)?.queue[0].id).toBe('1')
+  })
+
   it('восстанавливает сохранение после повреждения файла', () => {
     const { dir, db } = makeStore()
     writeFileSync(join(dir, 'playback-7.json'), '{bad')

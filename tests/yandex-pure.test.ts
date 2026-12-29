@@ -10,6 +10,8 @@ import {
   makeCoverUrl,
   orderTracksByRefs,
   parseAccountStatus,
+  parseAlbumTracks,
+  parseArtistTracks,
   parseDislikedIds,
   parseLyricsText,
   parsePlaylistDetail,
@@ -162,6 +164,21 @@ describe('разбор ответов Яндекс Музыки', () => {
     expect(parsePlaylistDetail({ title: 'Нет kind' }, 42)).toBeNull()
   })
 
+  it('сохраняет серверные позиции и недоступные треки плейлиста', () => {
+    const detail = parsePlaylistDetail({ kind: 3, title: 'Плейлист', revision: 7,
+      tracks: [{ id: '1:11' }, {}, { id: '2:22' }, { id: '3:33' }] }, 42)!
+    expect(detail.positions).toEqual([0, 2, 3])
+    expect(detail.rawTrackCount).toBe(4)
+    expect(detail.revision).toBe(7)
+    const tracks = orderTracksByRefs([{ id: 2, title: 'Трек', albums: [{ id: 22 }] }], detail.trackRefs, { preserveMissing: true })
+    expect(tracks.map(track => [track.id, track.available])).toEqual([['1', false], ['2', true], ['3', false]])
+  })
+
+  it('разбирает многодисковые альбомы и страницы исполнителей', () => {
+    expect(parseAlbumTracks({ volumes: [[{ id: 1 }], [{ id: 2 }]] }).map(track => track.id)).toEqual(['1', '2'])
+    expect(parseArtistTracks({ tracks: [{ id: 3 }] }).map(track => track.id)).toEqual(['3'])
+  })
+
   it('разбирает волну и текст песни', () => {
     const wave = parseWaveBatch({
       radioSessionId: 'session-1',
@@ -222,7 +239,6 @@ describe('настройки', () => {
       calmBackground: true,
       waveDiversity: 'discover',
       waveLanguage: 'russian',
-      visualizer: false,
       equalizerEnabled: true,
       equalizerBands: [4, 2, 0, -1, 3, 5]
     } as const
@@ -233,11 +249,10 @@ describe('настройки', () => {
       calmBackground: false,
       waveDiversity: 'default',
       waveLanguage: 'any',
-      visualizer: true,
       equalizerEnabled: false,
       equalizerBands: [0, 0, 0, 0, 0, 0]
     })
-    expect(store.update({ volume: 5, quality: 'lossless', accent: 'sage', calmBackground: true, waveDiversity: 'discover', waveLanguage: 'russian', visualizer: false, equalizerEnabled: true, equalizerBands: [4, 2, 0, -1, 3, 5] })).toEqual(expectedBase)
+    expect(store.update({ volume: 5, quality: 'lossless', accent: 'sage', calmBackground: true, waveDiversity: 'discover', waveLanguage: 'russian', equalizerEnabled: true, equalizerBands: [4, 2, 0, -1, 3, 5] })).toEqual(expectedBase)
     expect(JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))).toEqual(expectedBase)
     expect(new SettingsStore(dir).get()).toEqual(expectedBase)
     // Некорректные значения из старого/битого файла не ломают настройки.

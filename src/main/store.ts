@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
-import { dirname, join } from 'node:path'
+import { join } from 'node:path'
+import { readJsonFile, writeJsonFile } from './json-store'
 import type { AccentId, AppSettings, Quality, WaveDiversity, WaveLanguage } from '../shared/contract'
 
 const EQ_BAND_COUNT = 6
@@ -11,7 +11,6 @@ const DEFAULTS: AppSettings = {
   calmBackground: false,
   waveDiversity: 'default',
   waveLanguage: 'any',
-  visualizer: true,
   equalizerEnabled: false,
   equalizerBands: [0, 0, 0, 0, 0, 0]
 }
@@ -32,8 +31,8 @@ export class SettingsStore {
 
   private read(): AppSettings {
     try {
-      if (!existsSync(this.file)) return { ...DEFAULTS }
-      const parsed = JSON.parse(readFileSync(this.file, 'utf8')) as Partial<AppSettings>
+      const parsed = readJsonFile(this.file) as Partial<AppSettings> | null
+      if (!parsed) return { ...DEFAULTS }
       const volume = Number(parsed.volume)
       return {
         volume: Number.isFinite(volume) ? Math.min(1, Math.max(0, volume)) : DEFAULTS.volume,
@@ -46,7 +45,6 @@ export class SettingsStore {
         waveLanguage: WAVE_LANGUAGES.includes(parsed.waveLanguage as WaveLanguage)
           ? (parsed.waveLanguage as WaveLanguage)
           : DEFAULTS.waveLanguage,
-        visualizer: typeof parsed.visualizer === 'boolean' ? parsed.visualizer : DEFAULTS.visualizer,
         equalizerEnabled: typeof parsed.equalizerEnabled === 'boolean' ? parsed.equalizerEnabled : DEFAULTS.equalizerEnabled,
         equalizerBands: Array.isArray(parsed.equalizerBands) && parsed.equalizerBands.length === EQ_BAND_COUNT
           ? parsed.equalizerBands.map((value) => {
@@ -84,9 +82,6 @@ export class SettingsStore {
     if (typeof patch.waveLanguage === 'string' && WAVE_LANGUAGES.includes(patch.waveLanguage as WaveLanguage)) {
       next.waveLanguage = patch.waveLanguage as WaveLanguage
     }
-    if (typeof patch.visualizer === 'boolean') {
-      next.visualizer = patch.visualizer
-    }
     if (typeof patch.equalizerEnabled === 'boolean') {
       next.equalizerEnabled = patch.equalizerEnabled
     }
@@ -98,8 +93,7 @@ export class SettingsStore {
     }
     this.data = next
     try {
-      mkdirSync(dirname(this.file), { recursive: true })
-      writeFileSync(this.file, JSON.stringify(next, null, 2), 'utf8')
+      writeJsonFile(this.file, next)
     } catch {
       // Настройки останутся в памяти до следующего изменения.
     }

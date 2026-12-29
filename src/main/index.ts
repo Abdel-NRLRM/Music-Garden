@@ -1,4 +1,4 @@
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http'
 import { join } from 'node:path'
@@ -6,7 +6,6 @@ import { app, BrowserWindow, Menu, Tray, ipcMain, nativeImage, shell } from 'ele
 import type {
   AppSettings,
   AuthEvent,
-  CollectionData,
   ControlCommand,
   ControlState,
   MiniCommand,
@@ -17,10 +16,12 @@ import type {
   WaveFeedbackType
 } from '../shared/contract'
 import { AuthService } from './auth'
-import { YandexMusicApi } from './api/yandex'
+import { ApiError, YandexMusicApi } from './api/yandex'
 import { HistoryStore } from './history'
 import { PlaybackStore } from './playback'
 import { SettingsStore } from './store'
+import { LibraryService } from './library-service'
+import { configureDiagnostics, diagnostic } from './diagnostics'
 
 app.setName('Музыкальный Сад')
 // Portable-сборка electron-builder кладёт данные рядом с exe, а не в %APPDATA%.
@@ -41,9 +42,9 @@ let lastMiniState: MiniPlayerState | null = null
 let latestControlState: ControlState | null = null
 let apiToken = ''
 let apiServer: Server | null = null
-let likedCache: { uid: number; expiresAt: number; data: CollectionData } | null = null
 let isQuitting = false
 const api = new YandexMusicApi()
+const library = new LibraryService(api)
 const CONTROL_PORT = Number(process.env.MUSICGARDEN_API_PORT) || 38491
 const QUALITIES: Quality[] = ['low', 'normal', 'high', 'lossless']
 
@@ -274,19 +275,22 @@ async function readJsonBody(req: IncomingMessage): Promise<Record<string, unknow
   }
 }
 
-async function getCollectionCached(force = false): Promise<CollectionData> {
+async function getCollectionCached(force = false) {
   const uid = await requireAccountUid()
   const token = await auth.requireToken()
-  if (!force && likedCache && likedCache.uid === uid && likedCache.expiresAt > Date.now()) {
-    return likedCache.data
-  }
-  const data = await api.getCollection(token, uid)
-  likedCache = { uid, expiresAt: Date.now() + 60_000, data }
-  return data
+  return library.full(token, uid, force)
 }
 
-function invalidateCollectionCache(): void {
-  likedCache = null
+async function getCollectionIndex(force = false) {
+  const uid = await requireAccountUid()
+  const token = await auth.requireToken()
+  return library.index(token, uid, force)
+}
+
+function invalidateCollectionCache(): void { library.invalidate() }
+async function mutateLibrary<T>(operation: () => Promise<T>): Promise<T> {
+  invalidateCollectionCache()
+  try { return await operation() } finally { invalidateCollectionCache() }
 }
 
 function checkApiToken(req: IncomingMessage, url: URL): boolean {
@@ -298,10 +302,16 @@ function checkApiToken(req: IncomingMessage, url: URL): boolean {
   return supplied.length > 0 && supplied === apiToken
 }
 
-function sendControlCommand(action: ControlCommand['action'], value?: number): void {
-  const command: ControlCommand = { action }
-  if (typeof value === 'number' && Number.isFinite(value)) command.value = value
-  if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('control:command', command)
+const pendingCommands = new Map<string, (accepted: boolean) => void>()
+function sendControlCommand(action: ControlCommand['action'], value?: number): Promise<boolean> {
+  if (!mainWindow || mainWindow.isDestroyed() || pendingCommands.size >= 100) return Promise.resolve(false)
+  const requestId = randomUUID()
+  const command: ControlCommand = { action, requestId, value }
+  return new Promise(resolve => {
+    const timer = setTimeout(() => { pendingCommands.delete(requestId); resolve(false) }, 3000)
+    pendingCommands.set(requestId, accepted => { clearTimeout(timer); pendingCommands.delete(requestId); resolve(accepted) })
+    mainWindow?.webContents.send('control:command', command)
+  })
 }
 
 function startControlServer(): void {
@@ -313,9 +323,7 @@ function startControlServer(): void {
       sendJson(res, 500, { ok: false, error: message })
     })
   })
-  apiServer.on('error', () => {
-    // Порт занят или сервер недоступен — приложение продолжает работать без внешнего API.
-  })
+  apiServer.on('error', () => { diagnostic('control.listen-failed'); apiServer = null })
   apiServer.listen(CONTROL_PORT, '127.0.0.1')
 }
 
@@ -344,8 +352,12 @@ async function handleControlRequest(req: IncomingMessage, res: ServerResponse): 
       const action = body.action
       if (action === 'toggle' || action === 'play' || action === 'pause' || action === 'next' || action === 'prev' || action === 'seek' || action === 'volume') {
         const value = typeof body.value === 'number' ? body.value : undefined
-        sendControlCommand(action, value)
-        sendJson(res, 200, { ok: true, action, value })
+        if ((action === 'seek' || action === 'volume') && !Number.isFinite(value)) {
+          sendJson(res, 400, { ok: false, error: 'Укажите числовое value.' })
+          return
+        }
+        const accepted = await sendControlCommand(action, value)
+        sendJson(res, accepted ? 202 : 503, { ok: accepted, accepted, action, value, ...(accepted ? {} : { error: 'Плеер не принял команду.' }) })
         return
       }
       sendJson(res, 400, { ok: false, error: 'Допустимые action: toggle, play, pause, next, prev, seek, volume.' })
@@ -354,8 +366,8 @@ async function handleControlRequest(req: IncomingMessage, res: ServerResponse): 
 
     if (method === 'POST' && ['/api/play', '/api/pause', '/api/toggle', '/api/next', '/api/prev'].includes(pathname)) {
       const action = pathname.slice('/api/'.length) as ControlCommand['action']
-      sendControlCommand(action)
-      sendJson(res, 200, { ok: true, action })
+      const accepted = await sendControlCommand(action)
+      sendJson(res, accepted ? 202 : 503, { ok: accepted, accepted, action, ...(accepted ? {} : { error: 'Плеер не принял команду.' }) })
       return
     }
 
@@ -365,6 +377,13 @@ async function handleControlRequest(req: IncomingMessage, res: ServerResponse): 
       const offsetRaw = Number(url.searchParams.get('offset') || '0')
       const limit = Number.isFinite(limitRaw) ? Math.min(200, Math.max(1, Math.trunc(limitRaw))) : 50
       const offset = Number.isFinite(offsetRaw) ? Math.max(0, Math.trunc(offsetRaw)) : 0
+      if (!query) {
+        const uid = await requireAccountUid()
+        const token = await auth.requireToken()
+        const page = await library.page(token, uid, offset, limit, url.searchParams.get('refresh') === '1')
+        sendJson(res, 200, { ok: true, total: page.total, matched: page.total, offset, limit, tracks: page.tracks })
+        return
+      }
       const collection = await getCollectionCached(url.searchParams.get('refresh') === '1')
       const all = collection.likedTracks
       const filtered = query
@@ -385,10 +404,10 @@ async function handleControlRequest(req: IncomingMessage, res: ServerResponse): 
     }
 
     if (method === 'GET' && pathname === '/api/collection') {
-      const collection = await getCollectionCached(url.searchParams.get('refresh') === '1')
+      const collection = await getCollectionIndex(url.searchParams.get('refresh') === '1')
       sendJson(res, 200, {
         ok: true,
-        likedCount: collection.likedTracks.length,
+        likedCount: collection.likedIds.length,
         dislikedCount: collection.dislikedIds.length,
         playlists: collection.playlists
       })
@@ -396,7 +415,7 @@ async function handleControlRequest(req: IncomingMessage, res: ServerResponse): 
     }
 
     if (method === 'GET' && pathname === '/api/collection/playlists') {
-      const collection = await getCollectionCached(url.searchParams.get('refresh') === '1')
+      const collection = await getCollectionIndex(url.searchParams.get('refresh') === '1')
       sendJson(res, 200, { ok: true, playlists: collection.playlists })
       return
     }
@@ -490,10 +509,11 @@ async function handleControlRequest(req: IncomingMessage, res: ServerResponse): 
           sendJson(res, 400, { ok: false, error: 'Передайте trackId/albumId или массив tracks.' })
           return
         }
-        let detail = await api.getPlaylist(token, uid, kind)
-        for (const item of inputTracks) {
-          detail = await api.addTrackToPlaylist(token, uid, kind, item.id, item.albumId)
+        if (inputTracks.length > 200) {
+          sendJson(res, 400, { ok: false, error: 'Не более 200 треков за запрос.' })
+          return
         }
+        const detail = await mutateLibrary(() => api.addTracksToPlaylist(token, uid, kind, inputTracks))
         invalidateCollectionCache()
         sendJson(res, 200, { ok: true, added: inputTracks.length, playlist: detail.playlist, revision: detail.revision, tracks: detail.tracks })
         return
@@ -504,7 +524,11 @@ async function handleControlRequest(req: IncomingMessage, res: ServerResponse): 
           sendJson(res, 400, { ok: false, error: 'Некорректный индекс трека.' })
           return
         }
-        const detail = await api.removeTrackFromPlaylist(token, uid, kind, index)
+        const revision = url.searchParams.get('revision')
+        const trackId = url.searchParams.get('trackId')
+        const expected = revision !== null && trackId
+          ? { revision: Number(revision), trackId, albumId: url.searchParams.get('albumId') } : undefined
+        const detail = await mutateLibrary(() => api.removeTrackFromPlaylist(token, uid, kind, index, expected))
         invalidateCollectionCache()
         sendJson(res, 200, { ok: true, playlist: detail.playlist, revision: detail.revision, tracks: detail.tracks })
         return
@@ -514,7 +538,7 @@ async function handleControlRequest(req: IncomingMessage, res: ServerResponse): 
     sendJson(res, 404, { ok: false, error: `Неизвестный маршрут: ${method} ${pathname}` })
   } catch (error) {
     const message = error instanceof Error ? error.message : String(error)
-    const status = /войдите|сессия|OAuth|401|unauthorized/i.test(message) ? 401 : 500
+    const status = error instanceof ApiError && error.status ? error.status : /войдите|OAuth|401|unauthorized/i.test(message) ? 401 : 500
     sendJson(res, status, { ok: false, error: message })
   }
 }
@@ -527,13 +551,18 @@ function registerIpc(): void {
     return device
   })
   ipcMain.handle('auth:cancel', () => auth.cancel())
-  ipcMain.handle('auth:logout', () => auth.logout())
+  ipcMain.handle('auth:logout', () => { library.invalidate(); return auth.logout() })
 
   ipcMain.handle('music:search', async (_event, text: unknown) => {
     const query = requireString(text, 'поисковый запрос', 200).trim()
     const token = await auth.requireToken()
     return api.search(token, query)
   })
+
+  ipcMain.handle('music:album', async (_event, id: unknown) =>
+    api.getAlbumTracks(await auth.requireToken(), requireString(id, 'альбом', 80)))
+  ipcMain.handle('music:artist', async (_event, id: unknown) =>
+    api.getArtistTracks(await auth.requireToken(), requireString(id, 'исполнитель', 80)))
 
   ipcMain.handle('music:stream', async (_event, trackId: unknown, quality: unknown) => {
     const id = requireString(trackId, 'идентификатор трека', 80).trim()
@@ -542,11 +571,8 @@ function registerIpc(): void {
     return api.getStream(token, id, selected)
   })
 
-  ipcMain.handle('collection:get', async () => {
-    const token = await auth.requireToken()
-    const uid = await requireAccountUid()
-    return api.getCollection(token, uid)
-  })
+  ipcMain.handle('collection:get', (_event, force: unknown) => getCollectionCached(force === true))
+  ipcMain.handle('collection:index', (_event, force: unknown) => getCollectionIndex(force === true))
 
   ipcMain.handle('collection:playlist', async (_event, kind: unknown) => {
     const cleanKind = requireString(kind, 'идентификатор плейлиста', 80).trim()
@@ -561,7 +587,7 @@ function registerIpc(): void {
     if (!cleanTitle) throw new Error('Введите название плейлиста.')
     const token = await auth.requireToken()
     const uid = await requireAccountUid()
-    return api.createPlaylist(token, uid, cleanTitle)
+    return mutateLibrary(() => api.createPlaylist(token, uid, cleanTitle))
   })
 
   ipcMain.handle('collection:rename-playlist', async (_event, kind: unknown, title: unknown) => {
@@ -570,7 +596,7 @@ function registerIpc(): void {
     if (!cleanKind || !cleanTitle) throw new Error('Некорректное название или плейлист.')
     const token = await auth.requireToken()
     const uid = await requireAccountUid()
-    return api.renamePlaylist(token, uid, cleanKind, cleanTitle)
+    return mutateLibrary(() => api.renamePlaylist(token, uid, cleanKind, cleanTitle))
   })
 
   ipcMain.handle('collection:delete-playlist', async (_event, kind: unknown) => {
@@ -578,7 +604,7 @@ function registerIpc(): void {
     if (!cleanKind) throw new Error('Некорректный параметр: идентификатор плейлиста')
     const token = await auth.requireToken()
     const uid = await requireAccountUid()
-    await api.deletePlaylist(token, uid, cleanKind)
+    await mutateLibrary(() => api.deletePlaylist(token, uid, cleanKind))
   })
 
   ipcMain.handle('collection:add-playlist-track', async (_event, kind: unknown, trackId: unknown, albumId: unknown) => {
@@ -590,10 +616,10 @@ function registerIpc(): void {
     if (!cleanKind || !cleanTrackId) throw new Error('Некорректный параметр плейлиста или трека.')
     const token = await auth.requireToken()
     const uid = await requireAccountUid()
-    return api.addTrackToPlaylist(token, uid, cleanKind, cleanTrackId, cleanAlbumId)
+    return mutateLibrary(() => api.addTrackToPlaylist(token, uid, cleanKind, cleanTrackId, cleanAlbumId))
   })
 
-  ipcMain.handle('collection:remove-playlist-track', async (_event, kind: unknown, index: unknown) => {
+  ipcMain.handle('collection:remove-playlist-track', async (_event, kind: unknown, index: unknown, revision: unknown, trackId: unknown, albumId: unknown) => {
     const cleanKind = requireString(kind, 'идентификатор плейлиста', 80).trim()
     const position = Number(index)
     if (!cleanKind || !Number.isInteger(position) || position < 0 || position > 100000) {
@@ -601,7 +627,11 @@ function registerIpc(): void {
     }
     const token = await auth.requireToken()
     const uid = await requireAccountUid()
-    return api.removeTrackFromPlaylist(token, uid, cleanKind, position)
+    const rev = Number(revision)
+    const id = requireString(trackId, 'идентификатор трека', 80).trim()
+    const album = albumId == null ? null : requireString(albumId, 'идентификатор альбома', 80).trim() || null
+    if (!Number.isInteger(rev) || rev < 0 || !id) throw new Error('Некорректная ревизия плейлиста.')
+    return mutateLibrary(() => api.removeTrackFromPlaylist(token, uid, cleanKind, position, { revision: rev, trackId: id, albumId: album }))
   })
 
   ipcMain.handle('collection:feedback', async (_event, trackId: unknown, albumId: unknown, feedback: unknown) => {
@@ -615,7 +645,7 @@ function registerIpc(): void {
     }
     const token = await auth.requireToken()
     const uid = await requireAccountUid()
-    return api.setTrackFeedback(token, uid, id, album, feedback as TrackFeedback)
+    return mutateLibrary(() => api.setTrackFeedback(token, uid, id, album, feedback as TrackFeedback))
   })
 
   ipcMain.handle('wave:start', async (_event, seeds: unknown) => {
@@ -671,14 +701,14 @@ function registerIpc(): void {
     return history.get(uid)
   })
 
-  ipcMain.handle('history:add', async (_event, track: unknown) => {
+  ipcMain.handle('history:add', async (_event, event: unknown) => {
     const uid = await requireAccountUid()
-    history.add(uid, track)
+    history.record(uid, event)
   })
 
   ipcMain.handle(
     'history:report',
-    async (_event, trackId: unknown, albumId: unknown, durationSeconds: unknown, playedSeconds: unknown, from: unknown) => {
+    async (_event, trackId: unknown, albumId: unknown, durationSeconds: unknown, playedSeconds: unknown, from: unknown, endPositionSeconds?: unknown) => {
       const id = requireString(trackId, 'идентификатор трека', 80).trim()
       if (!id) throw new Error('Некорректный параметр: идентификатор трека')
       const album = albumId === null || albumId === undefined
@@ -692,7 +722,8 @@ function registerIpc(): void {
       const source = typeof from === 'string' && from.trim() ? from.trim().slice(0, 80) : 'music-garden-desktop'
       const token = await auth.requireToken()
       const uid = await requireAccountUid()
-      await api.reportPlay(token, uid, id, album, duration, played, source)
+      const end = Number(endPositionSeconds ?? played)
+      await api.reportPlay(token, uid, id, album, duration, played, source, Number.isFinite(end) ? Math.min(duration, Math.max(0, end)) : played)
     }
   )
 
@@ -723,6 +754,10 @@ function registerIpc(): void {
     if (command === 'toggle' || command === 'next' || command === 'prev' || command === 'close') {
       sendPlayerCommand(command)
     }
+  })
+
+  ipcMain.on('control:ack', (event, requestId: unknown, accepted: unknown) => {
+    if (event.sender === mainWindow?.webContents && typeof requestId === 'string') pendingCommands.get(requestId)?.(accepted === true)
   })
 
   ipcMain.on('control:publish', (_event, state: ControlState) => {
@@ -756,6 +791,7 @@ if (!gotLock) {
 
   void app.whenReady().then(() => {
     if (process.platform === 'win32') app.setAppUserModelId('ru.muzykalnysad.app')
+    configureDiagnostics(app.getPath('userData'))
     store = new SettingsStore(app.getPath('userData'))
     history = new HistoryStore(app.getPath('userData'))
     playback = new PlaybackStore(app.getPath('userData'))

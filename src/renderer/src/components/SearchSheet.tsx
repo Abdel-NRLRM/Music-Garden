@@ -1,7 +1,7 @@
-import { useEffect, useRef, type FormEvent, type ReactNode } from 'react'
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { SearchResult, Track, TrackFeedback } from '../../../shared/contract'
 import { emptyState } from '../assets'
-import { artistsLine } from '../format'
+import { artistsLine, errorText } from '../format'
 import { Cover } from './Cover'
 import { Icon, type IconName } from './Icon'
 import { TrackList } from './TrackList'
@@ -54,6 +54,20 @@ export function SearchSheet({
   isFeedbackPending,
   onFeedback
 }: SearchSheetProps): ReactNode {
+  const [detail, setDetail] = useState<{ title: string; tracks: Track[]; loading: boolean; error?: string } | null>(null)
+  const request = useRef(0)
+  async function openDetail(kind: 'album' | 'artist', id: string, title: string): Promise<void> {
+    const generation = ++request.current
+    setDetail({ title, tracks: [], loading: true })
+    try {
+      const tracks = kind === 'album' ? await window.musicGarden.getAlbumTracks(id) : await window.musicGarden.getArtistTracks(id)
+      if (generation === request.current) setDetail({ title, tracks, loading: false })
+    } catch (error) {
+      if (generation === request.current) setDetail({ title, tracks: [], loading: false, error: errorText(error) })
+    }
+  }
+  useEffect(() => { request.current++; setDetail(null) }, [submittedQuery, tab])
+  useEffect(() => () => { request.current++ }, [])
   const inputRef = useRef<HTMLInputElement>(null)
   useEffect(() => {
     inputRef.current?.focus()
@@ -150,7 +164,21 @@ export function SearchSheet({
           </div>
         )}
 
-        {!searching && hasQuery && !error && noResults && (
+        {detail && (
+          <>
+            <button type="button" className="gg-back-btn" onClick={() => { request.current++; setDetail(null) }}>К результатам поиска</button>
+            <h3>{detail.title}</h3>
+            {detail.loading ? <p className="gg-result-state">Загружаем треки…</p> : detail.error ? (
+              <div className="gg-banner error" role="alert">{detail.error}</div>
+            ) : detail.tracks.length ? (
+              <TrackList tracks={detail.tracks} label={detail.title} currentTrackId={currentTrackId}
+                isPlaying={isPlaying} loadingTrack={loadingTrack} onPlay={index => onPlay(index, detail.tracks)}
+                getFeedback={getFeedback} isFeedbackPending={isFeedbackPending} onFeedback={onFeedback} />
+            ) : <p className="gg-result-state">Нет доступных треков.</p>}
+          </>
+        )}
+
+        {!detail && !searching && hasQuery && !error && noResults && (
           <div className="gg-search-empty">
             <img
               className="gg-search-empty-art"
@@ -163,7 +191,7 @@ export function SearchSheet({
           </div>
         )}
 
-        {!searching && hasQuery && !error && !noResults && tab === 'tracks' && (
+        {!detail && !searching && hasQuery && !error && !noResults && tab === 'tracks' && (
           <TrackList
             tracks={results.tracks}
             label="Найденные треки"
@@ -177,26 +205,26 @@ export function SearchSheet({
           />
         )}
 
-        {!searching && hasQuery && !error && !noResults && tab === 'albums' && (
+        {!detail && !searching && hasQuery && !error && !noResults && tab === 'albums' && (
           <div className="gg-cards-grid" aria-label="Найденные альбомы">
             {results.albums.map((album) => (
-              <article className="gg-media-card" key={album.id}>
+              <button type="button" className="gg-media-card gg-media-card-action" key={album.id} onClick={() => void openDetail('album', album.id, album.title)}>
                 <Cover src={album.coverUrl} alt={`Обложка альбома ${album.title}`} className="gg-media-cover" />
                 <strong>{album.title}</strong>
                 <span>{artistsLine(album.artists)}{album.year ? ` · ${album.year}` : ''}</span>
-              </article>
+              </button>
             ))}
           </div>
         )}
 
-        {!searching && hasQuery && !error && !noResults && tab === 'artists' && (
+        {!detail && !searching && hasQuery && !error && !noResults && tab === 'artists' && (
           <div className="gg-cards-grid gg-artists-grid" aria-label="Найденные исполнители">
             {results.artists.map((artist) => (
-              <article className="gg-media-card gg-artist-card" key={artist.id}>
+              <button type="button" className="gg-media-card gg-media-card-action gg-artist-card" key={artist.id} onClick={() => void openDetail('artist', artist.id, artist.name)}>
                 <Cover src={artist.coverUrl} alt={`Фото ${artist.name}`} className="gg-media-cover round" />
                 <strong>{artist.name}</strong>
                 <span>исполнитель</span>
-              </article>
+              </button>
             ))}
           </div>
         )}

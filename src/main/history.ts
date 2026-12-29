@@ -1,10 +1,14 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import type { HistoryDay, HistoryResult, Track, TrackArtist } from '../shared/contract'
+import type { ListeningEvent } from '../shared/listening'
+import { readJsonFile, writeJsonFile } from './json-store'
 
 interface HistoryEntry {
   playedAt: string
   track: Track
+  playedSeconds?: number
+  completed?: boolean
+  endPositionSeconds?: number
 }
 
 const MAX_ENTRIES = 5000
@@ -53,9 +57,10 @@ function localDateKey(date: Date): string {
 
 /**
  * Локальная история прослушиваний. Хранится по файлу на аккаунт в userData
- * и не зависит от ручки Яндекс Музыки: приложение пишет её само при старте трека.
+ * и не зависит от ручки Яндекс Музыки: приложение пишет завершённые события воспроизведения.
  */
 export class HistoryStore {
+  private cache = new Map<number, HistoryEntry[]>()
   constructor(private readonly userDataDir: string) {}
 
   private fileFor(uid: number): string {
@@ -64,9 +69,9 @@ export class HistoryStore {
 
   private read(uid: number): HistoryEntry[] {
     try {
-      const file = this.fileFor(uid)
-      if (!existsSync(file)) return []
-      const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown
+      const cached = this.cache.get(uid)
+      if (cached) return cached
+      const parsed = readJsonFile(this.fileFor(uid))
       if (!Array.isArray(parsed)) return []
       const entries: HistoryEntry[] = []
       for (const item of parsed.slice(0, MAX_ENTRIES)) {
@@ -78,34 +83,31 @@ export class HistoryStore {
         if (Number.isNaN(date.getTime())) continue
         const track = normalizeTrack(raw.track)
         if (!track) continue
-        entries.push({ playedAt: date.toISOString(), track })
+        entries.push({ playedAt: date.toISOString(), track,
+          ...(typeof raw.playedSeconds === 'number' && Number.isFinite(raw.playedSeconds) ? { playedSeconds: Math.max(0, raw.playedSeconds), completed: raw.completed === true,
+            endPositionSeconds: typeof raw.endPositionSeconds === 'number' ? Math.max(0, raw.endPositionSeconds) : 0 } : {}) })
       }
       entries.sort((a, b) => b.playedAt.localeCompare(a.playedAt))
+      this.cache.set(uid, entries)
       return entries
     } catch {
       return []
     }
   }
 
-  private write(uid: number, entries: HistoryEntry[]): void {
-    try {
-      mkdirSync(this.userDataDir, { recursive: true })
-      writeFileSync(this.fileFor(uid), JSON.stringify(entries), 'utf8')
-    } catch {
-      // Если диск недоступен, история останется доступной только в памяти текущего кадра.
-    }
-  }
-
-  add(uid: number, rawTrack: unknown, playedAt = new Date()): void {
-    const track = normalizeTrack(rawTrack)
-    if (!track) return
-    const dayKey = localDateKey(playedAt)
-    const entries = this.read(uid).filter(
-      (entry) => !(entry.track.id === track.id && localDateKey(new Date(entry.playedAt)) === dayKey)
-    )
-    entries.unshift({ playedAt: playedAt.toISOString(), track })
-    entries.sort((a, b) => b.playedAt.localeCompare(a.playedAt))
-    this.write(uid, entries.slice(0, MAX_ENTRIES))
+  record(uid: number, value: unknown): void {
+    if (!value || typeof value !== 'object' || Array.isArray(value)) return
+    const raw = value as Partial<ListeningEvent>
+    const track = normalizeTrack(raw.track)
+    const date = new Date(raw.playedAt ?? '')
+    if (!track || !Number.isFinite(date.getTime()) || !Number.isFinite(raw.playedSeconds) ||
+        (raw.playedSeconds ?? 0) < 0 || !Number.isFinite(raw.endPositionSeconds)) return
+    const entry: HistoryEntry = { track, playedAt: date.toISOString(),
+      playedSeconds: Math.min(86400, Math.max(0, raw.playedSeconds!)),
+      completed: raw.completed === true, endPositionSeconds: Math.max(0, raw.endPositionSeconds!) }
+    const entries = [entry, ...this.read(uid)].sort((a,b) => b.playedAt.localeCompare(a.playedAt)).slice(0, MAX_ENTRIES)
+    this.cache.set(uid, entries)
+    writeJsonFile(this.fileFor(uid), entries)
   }
 
   get(uid: number): HistoryResult {
@@ -118,12 +120,16 @@ export class HistoryStore {
         tracks = []
         groups.set(dateKey, tracks)
       }
-      if (!tracks.some((track) => track.id === entry.track.id)) tracks.push(entry.track)
+      tracks.push(entry.track)
     }
     const days: HistoryDay[] = [...groups.entries()]
       .sort((a, b) => b[0].localeCompare(a[0]))
       .slice(0, MAX_DAYS)
       .map(([date, tracks]) => ({ date, tracks }))
-    return { days }
+    return { days, statistics: {
+      plays: entries.length,
+      completed: entries.filter(entry => entry.completed).length,
+      playedSeconds: entries.reduce((sum, entry) => sum + (entry.playedSeconds ?? 0), 0)
+    } }
   }
 }

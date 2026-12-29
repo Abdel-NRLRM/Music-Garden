@@ -378,8 +378,7 @@ button.gg-pill:hover:not(:disabled) { background: rgba(255, 255, 255, 0.62); }
   .gg-empty-art { width: min(300px, 58vw); }
   .gg-collection-sheet { top: 70px; bottom: 84px; }
 }
-/* Визуализатор на месте обложки и эквалайзер */
-.gg-cover-visualizer { display: block; width: 100%; height: auto; aspect-ratio: 1; border-radius: 30px; background: linear-gradient(145deg, rgba(236, 244, 238, 0.96), rgba(247, 241, 232, 0.96) 55%, rgba(229, 238, 243, 0.96)); box-shadow: 0 24px 50px rgba(61, 84, 70, 0.16), 0 0 0 1px rgba(255, 255, 255, 0.78), inset 0 1px 0 rgba(255, 255, 255, 0.85); animation: gg-cover-in 200ms ease; }
+/* Эквалайзер */
 .gg-eq-presets { display: flex; flex-wrap: wrap; gap: 5px; margin: 9px 0 10px; }
 .gg-eq-bands { display: flex; flex-direction: column; gap: 5px; margin-bottom: 10px; transition: opacity 150ms ease; }
 .gg-eq-bands.is-off { opacity: 0.55; }
@@ -387,7 +386,6 @@ button.gg-pill:hover:not(:disabled) { background: rgba(255, 255, 255, 0.62); }
 .gg-eq-band span { color: #4e6657; font-size: 10px; }
 .gg-eq-band b { color: #4e6657; font-family: var(--mono); font-size: 8.5px; font-weight: 600; text-align: right; }
 .gg-eq-band .gg-range { width: 100%; }
-.gg-visualizer-toggle { margin-top: 10px; padding-top: 10px; border-top: 1px solid rgba(47, 69, 56, 0.08); }
 
 /* Моя волна */
 .gg-wave-sheet { overflow: hidden; }
@@ -438,3 +436,8 @@ button.gg-pill:hover:not(:disabled) { background: rgba(255, 255, 255, 0.62); }
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { animation-duration: 0.01ms !important; animation-iteration-count: 1 !important; transition-duration: 0.01ms !important; scroll-behavior: auto !important; }
 }
+
+.gg-media-card-action { font: inherit; text-align: left; cursor: pointer; color: inherit; }
+.gg-media-card-action:hover { box-shadow: 0 0 0 1px var(--accent); }
+
+.gg-track-item { content-visibility: auto; contain-intrinsic-size: auto 55px; }

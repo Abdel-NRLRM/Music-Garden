@@ -4,6 +4,7 @@ import type {
   AuthEvent,
   AuthState,
   CollectionData,
+  CollectionIndex,
   ControlCommand,
   ControlState,
   DeviceLogin,
@@ -18,7 +19,6 @@ import type {
   Quality,
   SearchResult,
   StreamInfo,
-  Track,
   TrackFeedback,
   WaveBatch,
   WaveFeedback
@@ -35,9 +35,12 @@ const api: MusicGardenApi = {
     return () => ipcRenderer.removeListener('auth:event', listener)
   },
   search: (text: string) => ipcRenderer.invoke('music:search', text) as Promise<SearchResult>,
+  getAlbumTracks: (id) => ipcRenderer.invoke('music:album', id),
+  getArtistTracks: (id) => ipcRenderer.invoke('music:artist', id),
   getStream: (trackId: string, quality: Quality) =>
     ipcRenderer.invoke('music:stream', trackId, quality) as Promise<StreamInfo>,
-  getCollection: () => ipcRenderer.invoke('collection:get') as Promise<CollectionData>,
+  getCollection: (force) => ipcRenderer.invoke('collection:get', force) as Promise<CollectionData>,
+  getCollectionIndex: (force) => ipcRenderer.invoke('collection:index', force) as Promise<CollectionIndex>,
   getPlaylist: (kind: string) =>
     ipcRenderer.invoke('collection:playlist', kind) as Promise<PlaylistDetail>,
   createPlaylist: (title: string) =>
@@ -48,8 +51,8 @@ const api: MusicGardenApi = {
     ipcRenderer.invoke('collection:delete-playlist', kind) as Promise<void>,
   addTrackToPlaylist: (kind: string, trackId: string, albumId: string | null) =>
     ipcRenderer.invoke('collection:add-playlist-track', kind, trackId, albumId) as Promise<PlaylistDetail>,
-  removeTrackFromPlaylist: (kind: string, index: number) =>
-    ipcRenderer.invoke('collection:remove-playlist-track', kind, index) as Promise<PlaylistDetail>,
+  removeTrackFromPlaylist: (kind, index, revision, trackId, albumId) =>
+    ipcRenderer.invoke('collection:remove-playlist-track', kind, index, revision, trackId, albumId) as Promise<PlaylistDetail>,
   setTrackFeedback: (trackId: string, albumId: string | null, feedback: TrackFeedback) =>
     ipcRenderer.invoke('collection:feedback', trackId, albumId, feedback) as Promise<FeedbackResult>,
   waveStart: (seeds: string[]) => ipcRenderer.invoke('wave:start', seeds) as Promise<WaveBatch>,
@@ -59,9 +62,9 @@ const api: MusicGardenApi = {
     ipcRenderer.invoke('wave:feedback', sessionId, batchId, feedback) as Promise<void>,
   getLyrics: (trackId: string) => ipcRenderer.invoke('lyrics:get', trackId) as Promise<LyricsResult>,
   getHistory: () => ipcRenderer.invoke('history:get') as Promise<HistoryResult>,
-  recordHistory: (track: Track) => ipcRenderer.invoke('history:add', track) as Promise<void>,
-  reportPlay: (trackId: string, albumId: string | null, durationSeconds: number, playedSeconds: number, from: string) =>
-    ipcRenderer.invoke('history:report', trackId, albumId, durationSeconds, playedSeconds, from) as Promise<void>,
+  recordHistory: (event) => ipcRenderer.invoke('history:add', event) as Promise<void>,
+  reportPlay: (trackId: string, albumId: string | null, durationSeconds: number, playedSeconds: number, from: string, endPositionSeconds?: number) =>
+    ipcRenderer.invoke('history:report', trackId, albumId, durationSeconds, playedSeconds, from, endPositionSeconds) as Promise<void>,
   getPlaybackState: () => ipcRenderer.invoke('playback:get') as Promise<PlaybackState | null>,
   savePlaybackState: (state: PlaybackState) =>
     ipcRenderer.invoke('playback:save', state) as Promise<void>,
@@ -86,6 +89,7 @@ const api: MusicGardenApi = {
     ipcRenderer.on('control:command', listener)
     return () => ipcRenderer.removeListener('control:command', listener)
   },
+  acknowledgeControl: (requestId, accepted) => ipcRenderer.send('control:ack', requestId, accepted),
   getSettings: () => ipcRenderer.invoke('settings:get') as Promise<AppSettings>,
   setSettings: (patch) => ipcRenderer.invoke('settings:set', patch) as Promise<AppSettings>,
   windowAction: (action) => ipcRenderer.send('window:action', action)

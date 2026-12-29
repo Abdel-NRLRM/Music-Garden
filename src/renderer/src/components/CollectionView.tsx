@@ -131,8 +131,8 @@ export function CollectionView({
               {formatCount(playlist.trackCount, TRACK_FORMS)}
             </p>
             {playlist.description ? <p className="gg-playlist-hero-desc">{playlist.description}</p> : null}
-            {tracks.length > 0 ? (
-              <button className="gg-btn primary gg-playlist-play" type="button" onClick={() => onPlay(0, tracks)}>
+            {tracks.some(track => track.available) ? (
+              <button className="gg-btn primary gg-playlist-play" type="button" onClick={() => onPlay(tracks.findIndex(track => track.available), tracks)}>
                 <Icon name="play" size={14} /> Слушать
               </button>
             ) : null}
@@ -391,6 +391,9 @@ export function CollectionView({
     }
     return (
       <div className="gg-history-list">
+        {history.statistics ? (
+          <p className="gg-playlist-hero-meta">Прослушиваний: {history.statistics.plays} · завершено: {history.statistics.completed} · {Math.round(history.statistics.playedSeconds / 60)} мин.</p>
+        ) : null}
         {history.days.map((day) => (
           <section className="gg-history-day" key={day.date}>
             <h3 className="gg-history-date">

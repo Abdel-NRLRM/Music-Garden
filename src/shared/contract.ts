@@ -1,3 +1,6 @@
+import type { ListeningEvent } from './listening'
+import type { QueueNavigationState } from './queue'
+
 export type Quality = 'low' | 'normal' | 'high' | 'lossless'
 export type AccentId = 'peach' | 'sage' | 'blue' | 'rose'
 
@@ -79,7 +82,6 @@ export interface AppSettings {
   calmBackground: boolean
   waveDiversity: WaveDiversity
   waveLanguage: WaveLanguage
-  visualizer: boolean
   equalizerEnabled: boolean
   equalizerBands: number[]
 }
@@ -129,6 +131,7 @@ export interface HistoryDay {
 
 export interface HistoryResult {
   days: HistoryDay[]
+  statistics?: { plays: number; completed: number; playedSeconds: number }
 }
 
 export interface PlaylistSummary {
@@ -147,6 +150,13 @@ export interface PlaylistDetail {
   playlist: PlaylistSummary
   tracks: Track[]
   revision: number
+  positions: number[]
+}
+
+export interface CollectionIndex {
+  likedIds: string[]
+  dislikedIds: string[]
+  playlists: PlaylistSummary[]
 }
 
 export interface CollectionData {
@@ -174,6 +184,7 @@ export interface PlaybackState {
   currentIndex: number
   currentTime: number
   shuffle: boolean
+  navigation?: QueueNavigationState
   repeat: 'off' | 'all' | 'one'
   waveSession: WaveSessionState | null
   waveTracks: Track[]
@@ -205,6 +216,7 @@ export interface ControlState {
 export interface ControlCommand {
   action: 'toggle' | 'play' | 'pause' | 'next' | 'prev' | 'seek' | 'volume'
   value?: number
+  requestId?: string
 }
 
 export interface MusicGardenApi {
@@ -214,22 +226,25 @@ export interface MusicGardenApi {
   logout: () => Promise<void>
   onAuthEvent: (callback: (event: AuthEvent) => void) => () => void
   search: (text: string) => Promise<SearchResult>
+  getAlbumTracks: (id: string) => Promise<Track[]>
+  getArtistTracks: (id: string) => Promise<Track[]>
   getStream: (trackId: string, quality: Quality) => Promise<StreamInfo>
-  getCollection: () => Promise<CollectionData>
+  getCollection: (force?: boolean) => Promise<CollectionData>
+  getCollectionIndex: (force?: boolean) => Promise<CollectionIndex>
   getPlaylist: (kind: string) => Promise<PlaylistDetail>
   createPlaylist: (title: string) => Promise<PlaylistDetail>
   renamePlaylist: (kind: string, title: string) => Promise<PlaylistDetail>
   deletePlaylist: (kind: string) => Promise<void>
   addTrackToPlaylist: (kind: string, trackId: string, albumId: string | null) => Promise<PlaylistDetail>
-  removeTrackFromPlaylist: (kind: string, index: number) => Promise<PlaylistDetail>
+  removeTrackFromPlaylist: (kind: string, index: number, revision: number, trackId: string, albumId: string | null) => Promise<PlaylistDetail>
   setTrackFeedback: (trackId: string, albumId: string | null, feedback: TrackFeedback) => Promise<FeedbackResult>
   waveStart: (seeds: string[]) => Promise<WaveBatch>
   waveNext: (sessionId: string, queueIds: string[]) => Promise<WaveBatch>
   waveFeedback: (sessionId: string, batchId: string | null, feedback: WaveFeedback) => Promise<void>
   getLyrics: (trackId: string) => Promise<LyricsResult>
   getHistory: () => Promise<HistoryResult>
-  recordHistory: (track: Track) => Promise<void>
-  reportPlay: (trackId: string, albumId: string | null, durationSeconds: number, playedSeconds: number, from: string) => Promise<void>
+  recordHistory: (event: ListeningEvent) => Promise<void>
+  reportPlay: (trackId: string, albumId: string | null, durationSeconds: number, playedSeconds: number, from: string, endPositionSeconds?: number) => Promise<void>
   getPlaybackState: () => Promise<PlaybackState | null>
   savePlaybackState: (state: PlaybackState) => Promise<void>
   openMini: () => void
@@ -241,6 +256,7 @@ export interface MusicGardenApi {
   onPlayerCommand: (callback: (command: MiniCommand) => void) => () => void
   publishControlState: (state: ControlState) => void
   onControlCommand: (callback: (command: ControlCommand) => void) => () => void
+  acknowledgeControl: (requestId: string, accepted: boolean) => void
   getSettings: () => Promise<AppSettings>
   setSettings: (patch: Partial<AppSettings>) => Promise<AppSettings>
   windowAction: (action: 'minimize' | 'maximize' | 'close') => void

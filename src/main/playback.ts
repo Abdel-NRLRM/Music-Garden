@@ -1,5 +1,5 @@
-import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
+import { readJsonFile, writeJsonFile } from './json-store'
 import type { PlaybackState, Track, WaveSessionState } from '../shared/contract'
 import { normalizeTrack } from './history'
 import { recentWaveIds } from '../shared/wave'
@@ -70,11 +70,19 @@ export class PlaybackStore {
     const repeat = REPEAT_MODES.includes(source.repeat as PlaybackState['repeat'])
       ? (source.repeat as PlaybackState['repeat'])
       : 'off'
+    const rawNavigation = source.navigation && typeof source.navigation === 'object'
+      ? source.navigation as Record<string, unknown> : null
+    const validIndex = (value: unknown): value is number => typeof value === 'number' && Number.isInteger(value) && value >= 0 && value < queue.length
+    const navigation = rawNavigation && Array.isArray(rawNavigation.visited) && Array.isArray(rawNavigation.history) &&
+      rawNavigation.history.length <= 2000 && rawNavigation.history.every(validIndex) && typeof rawNavigation.cursor === 'number' && Number.isInteger(rawNavigation.cursor) && rawNavigation.cursor >= 0 && rawNavigation.cursor < rawNavigation.history.length &&
+      rawNavigation.history[rawNavigation.cursor] === currentIndex
+      ? { visited: rawNavigation.visited.filter(validIndex).slice(0, MAX_ITEMS), history: rawNavigation.history, cursor: rawNavigation.cursor } : undefined
     return {
       queue,
       currentIndex,
       currentTime,
       shuffle: source.shuffle === true,
+      ...(navigation ? { navigation } : {}),
       repeat,
       waveSession: normalizeWaveSession(source.waveSession),
       waveTracks: normalizeTracks(source.waveTracks)
@@ -84,9 +92,8 @@ export class PlaybackStore {
   get(uid: number): PlaybackState | null {
     try {
       const file = this.fileFor(uid)
-      if (!existsSync(file)) return null
-      const parsed = JSON.parse(readFileSync(file, 'utf8')) as unknown
-      return this.normalize(parsed)
+      const parsed = readJsonFile(file)
+      return parsed === null ? null : this.normalize(parsed)
     } catch {
       return null
     }
@@ -95,8 +102,7 @@ export class PlaybackStore {
   save(uid: number, raw: unknown): void {
     try {
       const state = this.normalize(raw)
-      mkdirSync(this.userDataDir, { recursive: true })
-      writeFileSync(this.fileFor(uid), JSON.stringify(state), 'utf8')
+      writeJsonFile(this.fileFor(uid), state)
     } catch {
       // Если запись не удалась, плеер продолжит работать с состоянием в памяти.
     }
