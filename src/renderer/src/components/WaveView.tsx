@@ -186,10 +186,13 @@ export function WaveView({
         </div>
         </>}
         <label className="gg-wave-filter">
-          <input type="checkbox" checked={excludeAI} onChange={e => setExcludeAI(e.target.checked)} />
+          <input type="checkbox" aria-describedby="wave-ai-note" checked={excludeAI} onChange={e => setExcludeAI(e.target.checked)} />
           Пропускать треки с пометкой ИИ · эксперимент
         </label>
-        {excludeAI && <span className="gg-wave-note">Включая частичную и предполагаемую генерацию. Без доступной пометки трек пройдёт.</span>}
+        <span id="wave-ai-note" className="gg-wave-note">
+          Фильтр проверяет только пометки Яндекса, включая частичную и предполагаемую генерацию.
+          Если ни автор, ни Яндекс не отметили использование ИИ или пометка не дошла до плеера, трек может попасть в волну.
+        </span>
         <div className="gg-wave-launch">
           <button type="button" className="gg-btn primary gg-wave-start" onClick={launch} disabled={loading}>
             <Icon name="wave" size={16} /> {waveActive ? 'Запустить новую волну' : 'Запустить волну'}
