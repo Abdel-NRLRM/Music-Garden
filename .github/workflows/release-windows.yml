@@ -1,0 +1,76 @@
+name: Windows release
+
+on:
+  push:
+    branches: [main]
+    paths:
+      - package.json
+      - .github/workflows/release-windows.yml
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: windows-release
+  cancel-in-progress: false
+
+jobs:
+  release:
+    runs-on: windows-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Check release version
+        id: version
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: pwsh
+        run: |
+          $version = node -p "require('./package.json').version"
+          "version=$version" >> $env:GITHUB_OUTPUT
+          gh release view "v$version" --json tagName 2>$null
+          if ($LASTEXITCODE -eq 0) {
+            "publish=false" >> $env:GITHUB_OUTPUT
+          } else {
+            "publish=true" >> $env:GITHUB_OUTPUT
+          }
+          exit 0
+      - name: Install dependencies
+        if: steps.version.outputs.publish == 'true'
+        run: npm ci
+      - name: Check types
+        if: steps.version.outputs.publish == 'true'
+        run: npm run typecheck
+      - name: Test
+        if: steps.version.outputs.publish == 'true'
+        run: npm test
+      - name: Build Windows installer and portable
+        if: steps.version.outputs.publish == 'true'
+        run: npm run dist -- --publish never
+      - name: Publish release
+        if: steps.version.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          VERSION: ${{ steps.version.outputs.version }}
+          TARGET: ${{ github.sha }}
+        shell: pwsh
+        run: |
+          $version = $env:VERSION
+          $installer = "release/MuzykalnySad-$version-x64.exe"
+          $portable = "release/MuzykalnySad-$version-portable.exe"
+          foreach ($file in @($installer, $portable)) {
+            if (!(Test-Path $file) -or (Get-Item $file).Length -lt 1MB) { throw "Missing or invalid build: $file" }
+          }
+          $readme = Get-Content -Raw -Encoding utf8 README.md
+          $pattern = '(?ms)^## Что нового в v' + [regex]::Escape($version) + '\r?\n(.*?)(?=^## |\z)'
+          $match = [regex]::Match($readme, $pattern)
+          $notes = if ($match.Success) { $match.Groups[1].Value.Trim() } else { 'Подробности изменений — в README.' }
+          $notes += "`n`nWindows 10/11 x64. Сборки не подписаны цифровым сертификатом; SmartScreen может показать предупреждение."
+          $notes | Set-Content -Encoding utf8 release/notes.md
+          gh release create "v$version" "$installer" "$portable" --target "$env:TARGET" --title "Музыкальный Сад $version" --notes-file release/notes.md
+          if ($LASTEXITCODE -ne 0) { throw "Release publication failed" }
