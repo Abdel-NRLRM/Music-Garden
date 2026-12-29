@@ -2,6 +2,7 @@ import { join } from 'node:path'
 import { readJsonFile, writeJsonFile } from './json-store'
 import type { PlaybackState, Track, WaveSessionState } from '../shared/contract'
 import { normalizeTrack } from './history'
+import { validConfig } from '../shared/wave-engine'
 import { recentWaveIds } from '../shared/wave'
 
 const MAX_ITEMS = 2000
@@ -24,6 +25,7 @@ function normalizeWaveSession(value: unknown): WaveSessionState | null {
   return {
     sessionId,
     batchId,
+    ...(validConfig(raw.config) ? { config: raw.config } : {}),
     seeds: normalizeStringArray(raw.seeds, 30, 200),
     usedIds: recentWaveIds(normalizeStringArray(raw.usedIds, MAX_ITEMS, 120)),
     ...(Array.isArray(raw.playedIds) ? { playedIds: recentWaveIds(normalizeStringArray(raw.playedIds, MAX_ITEMS, 120)) } : {}),

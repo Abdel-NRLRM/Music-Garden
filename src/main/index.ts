@@ -648,19 +648,21 @@ function registerIpc(): void {
     return mutateLibrary(() => api.setTrackFeedback(token, uid, id, album, feedback as TrackFeedback))
   })
 
-  ipcMain.handle('wave:start', async (_event, seeds: unknown) => {
+  ipcMain.handle('wave:options', async () => api.waveOptions(await auth.requireToken()))
+
+  ipcMain.handle('wave:start', async (_event, seeds: unknown, excludeAI: unknown) => {
     const cleanSeeds = requireStringArray(seeds, 'настройки волны', 20)
     if (cleanSeeds.length === 0) throw new Error('Не выбраны настройки волны.')
     const token = await auth.requireToken()
-    return api.waveStart(token, cleanSeeds)
+    return api.waveStart(token, cleanSeeds, excludeAI === true)
   })
 
-  ipcMain.handle('wave:next', async (_event, sessionId: unknown, queueIds: unknown) => {
+  ipcMain.handle('wave:next', async (_event, sessionId: unknown, queueIds: unknown, excludeAI: unknown) => {
     const session = requireString(sessionId, 'сессия волны', 200).trim()
     if (!session) throw new Error('Некорректный параметр: сессия волны')
     const queue = requireStringArray(queueIds, 'очередь волны', 500)
     const token = await auth.requireToken()
-    return api.waveNext(token, session, queue)
+    return api.waveNext(token, session, queue, excludeAI === true)
   })
 
   ipcMain.handle('wave:feedback', async (_event, sessionId: unknown, batchId: unknown, feedback: unknown) => {

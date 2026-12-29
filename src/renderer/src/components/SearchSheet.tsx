@@ -1,3 +1,4 @@
+import type { WaveSource } from '../../../shared/wave-engine'
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from 'react'
 import type { SearchResult, Track, TrackFeedback } from '../../../shared/contract'
 import { emptyState } from '../assets'
@@ -25,6 +26,7 @@ interface SearchSheetProps {
   searching: boolean
   error: string | null
   onSearch: (text?: string) => void
+  onWave: (source: WaveSource) => void
   onPlay: (index: number, list: Track[]) => void
   onClose: () => void
   currentTrackId: string | null
@@ -45,6 +47,7 @@ export function SearchSheet({
   searching,
   error,
   onSearch,
+  onWave,
   onPlay,
   onClose,
   currentTrackId,
@@ -54,16 +57,16 @@ export function SearchSheet({
   isFeedbackPending,
   onFeedback
 }: SearchSheetProps): ReactNode {
-  const [detail, setDetail] = useState<{ title: string; tracks: Track[]; loading: boolean; error?: string } | null>(null)
+  const [detail, setDetail] = useState<{ seed: string; title: string; tracks: Track[]; loading: boolean; error?: string } | null>(null)
   const request = useRef(0)
   async function openDetail(kind: 'album' | 'artist', id: string, title: string): Promise<void> {
     const generation = ++request.current
-    setDetail({ title, tracks: [], loading: true })
+    setDetail({ seed: kind + ":" + id, title, tracks: [], loading: true })
     try {
       const tracks = kind === 'album' ? await window.musicGarden.getAlbumTracks(id) : await window.musicGarden.getArtistTracks(id)
-      if (generation === request.current) setDetail({ title, tracks, loading: false })
+      if (generation === request.current) setDetail({ seed: kind + ":" + id, title, tracks, loading: false })
     } catch (error) {
-      if (generation === request.current) setDetail({ title, tracks: [], loading: false, error: errorText(error) })
+      if (generation === request.current) setDetail({ seed: kind + ":" + id, title, tracks: [], loading: false, error: errorText(error) })
     }
   }
   useEffect(() => { request.current++; setDetail(null) }, [submittedQuery, tab])
@@ -168,10 +171,13 @@ export function SearchSheet({
           <>
             <button type="button" className="gg-back-btn" onClick={() => { request.current++; setDetail(null) }}>К результатам поиска</button>
             <h3>{detail.title}</h3>
+            <button type="button" className="gg-btn ghost" onClick={() => onWave({ seed: detail.seed, title: detail.title })}>
+              <Icon name="wave" size={15} /> Волна по {detail.seed.startsWith('artist:') ? 'исполнителю' : 'альбому'}
+            </button>
             {detail.loading ? <p className="gg-result-state">Загружаем треки…</p> : detail.error ? (
               <div className="gg-banner error" role="alert">{detail.error}</div>
             ) : detail.tracks.length ? (
-              <TrackList tracks={detail.tracks} label={detail.title} currentTrackId={currentTrackId}
+              <TrackList onWave={onWave} tracks={detail.tracks} label={detail.title} currentTrackId={currentTrackId}
                 isPlaying={isPlaying} loadingTrack={loadingTrack} onPlay={index => onPlay(index, detail.tracks)}
                 getFeedback={getFeedback} isFeedbackPending={isFeedbackPending} onFeedback={onFeedback} />
             ) : <p className="gg-result-state">Нет доступных треков.</p>}
@@ -192,7 +198,7 @@ export function SearchSheet({
         )}
 
         {!detail && !searching && hasQuery && !error && !noResults && tab === 'tracks' && (
-          <TrackList
+          <TrackList onWave={onWave}
             tracks={results.tracks}
             label="Найденные треки"
             currentTrackId={currentTrackId}

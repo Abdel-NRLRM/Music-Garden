@@ -1,3 +1,4 @@
+import { aiMarked } from './wave-options'
 import { createHash } from 'node:crypto'
 import type {
   Account,
@@ -223,7 +224,7 @@ export interface ParsedWaveBatch extends WaveBatch {
   unknownSession: boolean
 }
 
-export function parseWaveBatch(result: unknown): ParsedWaveBatch {
+export function parseWaveBatch(result: unknown, labels?: Set<string>): ParsedWaveBatch {
   const root = asObject(result)
   const sessionId = asString(root.radioSessionId ?? root.radio_session_id ?? '').trim()
   const batchIdRaw = asString(root.batchId ?? root.batch_id ?? '').trim()
@@ -233,6 +234,7 @@ export function parseWaveBatch(result: unknown): ParsedWaveBatch {
     if (item.type !== undefined && item.type !== 'track') continue
     if (!item.track) continue
     const track = mapTrack(item.track)
+    if (labels && aiMarked(item.track, labels)) track.aiMarked = true
     if (track.id) tracks.push(track)
   }
   return {

@@ -1,3 +1,4 @@
+import type { WaveSource } from '../../../shared/wave-engine'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { CollectionData, HistoryResult, PlaylistDetail, Track, TrackFeedback } from '../../../shared/contract'
 import { emptyState } from '../assets'
@@ -17,6 +18,7 @@ interface CollectionViewProps {
   onRefresh: () => void
   onClose: () => void
   onSearch: () => void
+  onWave: (source: WaveSource) => void
   onPlay: (index: number, list: Track[]) => void
   currentTrackId: string | null
   isPlaying: boolean
@@ -50,6 +52,7 @@ export function CollectionView({
   onRefresh,
   onClose,
   onSearch,
+  onWave,
   onPlay,
   currentTrackId,
   isPlaying,
@@ -136,6 +139,11 @@ export function CollectionView({
                 <Icon name="play" size={14} /> Слушать
               </button>
             ) : null}
+            {(playlist.uuid || playlist.ownerUid) && (
+              <button type="button" className="gg-btn ghost" onClick={() => onWave({
+                seed: 'playlist:' + (playlist.uuid || playlist.ownerUid + '_' + playlist.kind), title: playlist.title
+              })}><Icon name="wave" size={15} /> Волна по плейлисту</button>
+            )}
             {playlist.isOwn ? (
               renaming ? (
                 <form
@@ -202,7 +210,7 @@ export function CollectionView({
             В этом плейлисте пока нет треков. Добавить трек можно со страницы «Сейчас» кнопкой «В плейлист».
           </p>
         ) : (
-          <TrackList
+          <TrackList onWave={onWave}
             tracks={tracks}
             label={`Треки плейлиста «${playlist.title}»`}
             currentTrackId={currentTrackId}
@@ -341,7 +349,7 @@ export function CollectionView({
       )
     }
     return (
-      <TrackList
+      <TrackList onWave={onWave}
         tracks={likedTracks}
         label="Мне нравится"
         currentTrackId={currentTrackId}
@@ -400,7 +408,7 @@ export function CollectionView({
               {formatHistoryDate(day.date)}
               <span>{formatCount(day.tracks.length, TRACK_FORMS)}</span>
             </h3>
-            <TrackList
+            <TrackList onWave={onWave}
               tracks={day.tracks}
               label={`История: ${formatHistoryDate(day.date)}`}
               currentTrackId={currentTrackId}

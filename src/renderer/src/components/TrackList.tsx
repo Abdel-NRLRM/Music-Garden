@@ -1,3 +1,4 @@
+import type { WaveSource } from '../../../shared/wave-engine'
 import { useEffect, useState, type ReactNode } from 'react'
 import type { Track, TrackFeedback } from '../../../shared/contract'
 import { artistsLine, formatDuration } from '../format'
@@ -10,6 +11,7 @@ interface TrackListProps {
   currentTrackId: string | null
   isPlaying: boolean
   loadingTrack: boolean
+  onWave?: (source: WaveSource) => void
   onPlay: (index: number) => void
   getFeedback: (trackId: string) => TrackFeedback
   isFeedbackPending: (trackId: string) => boolean
@@ -23,6 +25,7 @@ export function TrackList({
   currentTrackId,
   isPlaying,
   loadingTrack,
+  onWave,
   onPlay,
   getFeedback,
   isFeedbackPending,
@@ -47,7 +50,7 @@ export function TrackList({
       {shownTracks.map((track, index) => {
         const active = currentTrackId === track.id
         return (
-          <div key={`${track.id}-${index}`} className={`gg-track-item${active ? ' active' : ''}${onRemove ? ' has-remove' : ''}`} role="listitem">
+          <div key={`${track.id}-${index}`} className={`gg-track-item${onWave ? ' can-wave' : ''}${active ? ' active' : ''}${onRemove ? ' has-remove' : ''}`} role="listitem">
             <button
               type="button"
               className="gg-track-play"
@@ -75,6 +78,9 @@ export function TrackList({
               <span className="gg-track-album">{track.albumTitle ?? '—'}</span>
               <span className="gg-track-time">{formatDuration(track.durationMs)}</span>
             </button>
+            {onWave && <button className="gg-choice gg-track-wave" type="button" title="Волна по треку"
+              aria-label={'Волна по треку ' + track.title} disabled={!track.available}
+              onClick={() => onWave({ seed: 'track:' + track.id, title: track.title })}><Icon name="wave" size={15} /></button>}
             <FeedbackButtons
               feedback={getFeedback(track.id)}
               busy={isFeedbackPending(track.id)}

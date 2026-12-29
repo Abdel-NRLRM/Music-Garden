@@ -55,9 +55,10 @@ const api: MusicGardenApi = {
     ipcRenderer.invoke('collection:remove-playlist-track', kind, index, revision, trackId, albumId) as Promise<PlaylistDetail>,
   setTrackFeedback: (trackId: string, albumId: string | null, feedback: TrackFeedback) =>
     ipcRenderer.invoke('collection:feedback', trackId, albumId, feedback) as Promise<FeedbackResult>,
-  waveStart: (seeds: string[]) => ipcRenderer.invoke('wave:start', seeds) as Promise<WaveBatch>,
-  waveNext: (sessionId: string, queueIds: string[]) =>
-    ipcRenderer.invoke('wave:next', sessionId, queueIds) as Promise<WaveBatch>,
+  waveOptions: () => ipcRenderer.invoke('wave:options'),
+  waveStart: (seeds, excludeAI) => ipcRenderer.invoke('wave:start', seeds, excludeAI) as Promise<WaveBatch>,
+  waveNext: (sessionId, queueIds, excludeAI) =>
+    ipcRenderer.invoke('wave:next', sessionId, queueIds, excludeAI) as Promise<WaveBatch>,
   waveFeedback: (sessionId: string, batchId: string | null, feedback: WaveFeedback) =>
     ipcRenderer.invoke('wave:feedback', sessionId, batchId, feedback) as Promise<void>,
   getLyrics: (trackId: string) => ipcRenderer.invoke('lyrics:get', trackId) as Promise<LyricsResult>,
