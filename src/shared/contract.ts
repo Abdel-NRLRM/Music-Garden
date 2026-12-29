@@ -43,6 +43,7 @@ export interface Track {
   durationMs: number
   available: boolean
   explicit: boolean
+  aiMarked?: boolean
 }
 
 export interface AlbumBrief {
@@ -171,6 +172,7 @@ export interface FeedbackResult {
 }
 
 export interface WaveSessionState {
+  config?: import('./wave-engine').WaveConfig
   sessionId: string
   batchId: string | null
   seeds: string[]
@@ -238,8 +240,9 @@ export interface MusicGardenApi {
   addTrackToPlaylist: (kind: string, trackId: string, albumId: string | null) => Promise<PlaylistDetail>
   removeTrackFromPlaylist: (kind: string, index: number, revision: number, trackId: string, albumId: string | null) => Promise<PlaylistDetail>
   setTrackFeedback: (trackId: string, albumId: string | null, feedback: TrackFeedback) => Promise<FeedbackResult>
-  waveStart: (seeds: string[]) => Promise<WaveBatch>
-  waveNext: (sessionId: string, queueIds: string[]) => Promise<WaveBatch>
+  waveOptions: () => Promise<import('./wave-engine').WaveOption[]>
+  waveStart: (seeds: string[], excludeAI?: boolean) => Promise<WaveBatch>
+  waveNext: (sessionId: string, queueIds: string[], excludeAI?: boolean) => Promise<WaveBatch>
   waveFeedback: (sessionId: string, batchId: string | null, feedback: WaveFeedback) => Promise<void>
   getLyrics: (trackId: string) => Promise<LyricsResult>
   getHistory: () => Promise<HistoryResult>

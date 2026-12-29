@@ -30,7 +30,8 @@ import { WaveView } from './components/WaveView'
 import { AudioEngine } from './audio-engine'
 import { QueueNavigator } from '../../shared/queue'
 import { ListeningSession } from '../../shared/listening'
-import { newWaveTracks, nextWaveIndex, recentWaveIds, sameWaveQueue, trimWaveTracks, unplayedWaveIndices, waveTrackRef, WAVE_PREFETCH_THRESHOLD } from '../../shared/wave'
+import { fetchWave, mergeWave, seedsFor, type WaveConfig, type WaveSource } from '../../shared/wave-engine'
+import { nextWaveIndex, recentWaveIds, sameWaveQueue, unplayedWaveIndices, waveTrackRef, WAVE_PREFETCH_THRESHOLD } from '../../shared/wave'
 
 type View = 'now' | 'search' | 'collection' | 'wave'
 type Overlay = 'none' | 'queue' | 'settings' | 'lyrics' | 'playlist'
@@ -92,6 +93,7 @@ export default function App(): ReactNode {
   const [feedbackPending, setFeedbackPending] = useState<Record<string, boolean>>({})
   const [toast, setToast] = useState<{ kind: ToastKind; text: string } | null>(null)
 
+  const [waveSource, setWaveSource] = useState<WaveSource | null>(null)
   const [wave, setWave] = useState<WaveSession | null>(null)
   const [waveTracks, setWaveTracks] = useState<Track[]>([])
   const [waveLoading, setWaveLoading] = useState(false)
@@ -643,7 +645,13 @@ export default function App(): ReactNode {
     }
   }
 
+  function configureWave(source: WaveSource): void {
+    openWave()
+    setWaveSource(source)
+  }
+
   function openWave(): void {
+    setWaveSource(null)
     setOverlay('none')
     setView('wave')
   }
@@ -676,34 +684,26 @@ export default function App(): ReactNode {
     }
   }
 
-  async function startWave(): Promise<void> {
+  async function startWave(config: WaveConfig): Promise<void> {
     if (waveLoadingRef.current) return
     const generation = ++waveGenerationRef.current
     waveLoadingRef.current = true
     setWaveLoading(true)
     setWaveError(null)
     try {
-      const seeds = ['user:onyourwave']
-      if (settings.waveDiversity !== 'default') seeds.push(`settingDiversity:${settings.waveDiversity}`)
-      if (settings.waveLanguage !== 'any') seeds.push(`settingLanguage:${settings.waveLanguage}`)
-      const batch = await window.musicGarden.waveStart(seeds)
-      if (generation !== waveGenerationRef.current) return
-      const tracks = newWaveTracks(batch.tracks, [])
-      if (!batch.sessionId || batch.terminated || tracks.length === 0) throw new Error('Волна не вернула доступные треки. Попробуйте ещё раз.')
-      const trackBatches = Object.fromEntries(tracks.map((track) => [waveTrackRef(track), batch.batchId]))
-      const session: WaveSession = {
-        sessionId: batch.sessionId,
-        batchId: batch.batchId,
-        seeds,
-        usedIds: tracks.map(waveTrackRef),
-        playedIds: [],
-        trackBatches
-      }
+      const seeds = seedsFor(config)
+      const request = playRequestRef.current
+      const result = await fetchWave(window.musicGarden, seeds, config.excludeAI, null, [],
+        () => generation === waveGenerationRef.current && request === playRequestRef.current)
+      if (!result) return
+      const { tracks, session, batches } = mergeWave(result, {
+        config, seeds, usedIds: [], sessionId: result.sessionId, batchId: result.batchId
+      }, [], undefined)
       finishListening()
       audioRef.current?.pause()
       waveRef.current = session
       waveTracksRef.current = tracks
-      waveBatchRef.current = new Map(Object.entries(trackBatches))
+      waveBatchRef.current = batches
       setWave(session)
       setWaveTracks(tracks)
       setView('now')
@@ -731,36 +731,15 @@ export default function App(): ReactNode {
       try {
         await waveFeedbackRef.current
         if (generation !== waveGenerationRef.current) return false
-        let batch = await window.musicGarden.waveNext(session.sessionId, recentWaveIds(session.usedIds))
-        let restarted = false
-        if (batch.unknownSession || batch.terminated) {
-          batch = await window.musicGarden.waveStart(session.seeds)
-          restarted = true
-        }
-        if (generation !== waveGenerationRef.current) return false
-        if (!batch.sessionId || batch.unknownSession || batch.terminated) throw new Error('Не удалось продолжить волну.')
-        const live = waveRef.current!
+        const result = await fetchWave(window.musicGarden, session.seeds, !!session.config?.excludeAI,
+          session, waveTracksRef.current, () => generation === waveGenerationRef.current)
+        if (!result || !waveRef.current) return false
         const oldWave = waveTracksRef.current
-        const seen = [...live.usedIds, ...oldWave.map(waveTrackRef)]
-        const fresh = newWaveTracks(batch.tracks, seen)
-        const currentQueue = queueRef.current
-        const queueIsWave = sameWaveQueue(currentQueue, oldWave)
-        const current = queueIsWave ? currentQueue[currentIndexRef.current] : undefined
-        const played = live.playedIds ?? []
-        const nextWave = trimWaveTracks([...oldWave, ...fresh], played, current ? waveTrackRef(current) : null)
-        const batchMap = restarted ? new Map<string, string | null>() : waveBatchRef.current
-        for (const track of fresh) batchMap.set(waveTrackRef(track), batch.batchId)
-        const retained = new Set(nextWave.map(waveTrackRef))
-        for (const id of batchMap.keys()) if (!retained.has(id)) batchMap.delete(id)
-        waveBatchRef.current = batchMap
-        const nextSession: WaveSession = {
-          ...live,
-          sessionId: batch.sessionId,
-          batchId: batch.batchId,
-          usedIds: recentWaveIds([...live.usedIds, ...batch.tracks.map(waveTrackRef)]),
-          playedIds: recentWaveIds(played),
-          trackBatches: Object.fromEntries(batchMap)
-        }
+        const queueIsWave = sameWaveQueue(queueRef.current, oldWave)
+        const current = queueIsWave ? queueRef.current[currentIndexRef.current] : undefined
+        const { tracks: nextWave, session: nextSession, batches } = mergeWave(result,
+          { ...waveRef.current, trackBatches: Object.fromEntries(waveBatchRef.current) }, oldWave, current)
+        waveBatchRef.current = batches
         waveRef.current = nextSession
         waveTracksRef.current = nextWave
         setWave(nextSession)
@@ -774,8 +753,7 @@ export default function App(): ReactNode {
             setCurrentIndex(index)
           }
         }
-        if (restarted) sendWave(nextSession, { type: 'radioStarted' })
-        if (fresh.length === 0) throw new Error('Волна пока не прислала новых треков. Нажмите «Следующий» для повторной попытки.')
+        if (result.restarted) sendWave(nextSession, { type: 'radioStarted' })
         return true
       } catch (error) {
         if (generation === waveGenerationRef.current) setWaveError(errorText(error))
@@ -888,6 +866,7 @@ export default function App(): ReactNode {
     pendingResumeRef.current = null
     setPlaybackReady(false)
     currentTimeRef.current = 0
+    setWaveSource(null)
     waveRef.current = null
     waveTracksRef.current = []
     waveBatchRef.current = new Map()
@@ -1365,6 +1344,7 @@ export default function App(): ReactNode {
           searching={searching}
           error={searchError}
           onSearch={(text) => void runSearch(text)}
+          onWave={configureWave}
           onPlay={(index, list) => void playAt(index, list)}
           onClose={openNow}
           currentTrackId={currentTrack?.id ?? null}
@@ -1393,6 +1373,7 @@ export default function App(): ReactNode {
           }}
           onClose={openNow}
           onSearch={openSearch}
+          onWave={configureWave}
           onPlay={(index, list) => void playAt(index, list)}
           currentTrackId={currentTrack?.id ?? null}
           isPlaying={isPlaying}
@@ -1423,9 +1404,13 @@ export default function App(): ReactNode {
           tracks={waveTracks}
           loading={waveLoading}
           error={waveError}
-          onStart={() => void startWave()}
+          uid={account.uid}
+          current={currentTrack}
+          initial={waveSource}
+          active={wave?.config}
+          onStart={config => void startWave(config)}
           onNextPortion={() => void loadMoreWave()}
-          onSettingsChange={(patch) => void persistSettings(patch)}
+          onSettingsChange={patch => { setSettings(prev => ({ ...prev, ...patch })); persistSettings(patch) }}
           onClose={openNow}
           onPlay={(index) => {
             const list = waveTracksRef.current

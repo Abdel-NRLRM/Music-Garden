@@ -1,4 +1,5 @@
 import { createHmac, randomInt } from 'node:crypto'
+import { aiLabels, waveOptions } from './wave-options'
 import { net } from 'electron'
 import { diagnostic } from '../diagnostics'
 import type {
@@ -450,19 +451,37 @@ export class YandexMusicApi {
     return { trackId: cleanId, feedback }
   }
 
-  async waveStart(token: string, seeds: string[]): Promise<WaveBatch> {
+  async waveOptions(token: string) {
+    const [settings, stations] = await Promise.allSettled([
+      apiRequest(token, '/rotor/wave/settings'),
+      apiRequest(token, '/rotor/stations/list?language=ru')
+    ])
+    return waveOptions(settings.status === 'fulfilled' ? settings.value : null,
+      stations.status === 'fulfilled' ? stations.value : null)
+  }
+
+  private labels?: { value: Set<string>; until: number }
+
+  private async waveLabels(token: string) {
+    if (this.labels && this.labels.until > Date.now()) return this.labels.value
+    const value = aiLabels(await apiRequest(token, '/disclaimers').catch(() => []))
+    this.labels = { value, until: Date.now() + (value.size ? 3600000 : 60000) }
+    return value
+  }
+
+  async waveStart(token: string, seeds: string[], excludeAI = false): Promise<WaveBatch> {
     const cleanSeeds = seeds.map((seed) => seed.trim()).filter(Boolean)
     if (cleanSeeds.length === 0) throw new ApiError('unknown', 'Не выбраны настройки волны.')
     const result = await postJson(token, '/rotor/session/new', {
       seeds: cleanSeeds,
       includeTracksInResponse: true
     })
-    const batch = parseWaveBatch(result)
+    const batch = parseWaveBatch(result, excludeAI ? await this.waveLabels(token) : undefined)
     if (!batch.sessionId) throw new ApiError('unknown', 'Яндекс не вернул идентификатор волны.')
     return { sessionId: batch.sessionId, batchId: batch.batchId, tracks: batch.tracks, terminated: batch.terminated }
   }
 
-  async waveNext(token: string, sessionId: string, queueIds: string[]): Promise<WaveBatch> {
+  async waveNext(token: string, sessionId: string, queueIds: string[], excludeAI = false): Promise<WaveBatch> {
     const cleanSession = sessionId.trim()
     if (!cleanSession) throw new ApiError('not_found', 'Не указана сессия волны.')
     let result: unknown
@@ -478,7 +497,7 @@ export class YandexMusicApi {
       }
       throw error
     }
-    const batch = parseWaveBatch(result)
+    const batch = parseWaveBatch(result, excludeAI ? await this.waveLabels(token) : undefined)
     return {
       sessionId: cleanSession,
       batchId: batch.batchId,

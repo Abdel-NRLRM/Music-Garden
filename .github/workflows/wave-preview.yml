@@ -1,0 +1,26 @@
+name: Wave preview
+on:
+  push:
+    branches: [preview/wave-0.4]
+permissions:
+  contents: read
+jobs:
+  portable:
+    runs-on: windows-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - run: npm run typecheck
+      - run: npm test
+      - run: npm run dist:portable -- --publish never
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Music-Garden-wave-preview
+          path: release/*-portable.exe
+          if-no-files-found: error
+          retention-days: 30
